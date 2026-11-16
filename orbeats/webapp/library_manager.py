@@ -261,6 +261,22 @@ def binary_version(blob):
     return next(iter(matches)).decode("ascii") if len(matches) == 1 else None
 
 
+CHROMA_LEVELS = 6
+
+
+def chroma_level(blob):
+    """Highest ORB_CHROMA_V<n> marker the plugin binary declares; 0 without Chroma."""
+    if not isinstance(blob, bytes):
+        return 0
+    return next((n for n in range(CHROMA_LEVELS, 0, -1) if b"ORB_CHROMA_V%d" % n in blob), 0)
+
+
+def console_chroma_level(config):
+    """Read-only: Chroma level of the plugin binary on the console (0 if absent)."""
+    with connection(config) as f:
+        return chroma_level(core.read(f, "/data/GoldHEN/plugins/orbeats.prx", 2000000, missing=True))
+
+
 def plugin_status(config, artifact):
     """Read-only disk identity; does not claim the plugin is running in-game."""
     local = Path(artifact)
@@ -393,7 +409,7 @@ def deploy_plugin(config, artifact, release_version=None):
                         "active_elf_sha256": hashlib.sha256(canonical).hexdigest(),
                         "max_songs": 64,
                         "native_maps": 1 if b"ORB_NATIVE_MAPS_V1" in canonical else 0,
-                        "chroma": 6 if b"ORB_CHROMA_V6" in canonical else 5 if b"ORB_CHROMA_V5" in canonical else 4 if b"ORB_CHROMA_V4" in canonical else 3 if b"ORB_CHROMA_V3" in canonical else 2 if b"ORB_CHROMA_V2" in canonical else 1 if b"ORB_CHROMA_V1" in canonical else 0,
+                        "chroma": chroma_level(canonical),
                         "max_library_bytes": MAX_BYTES,
                         "library_format": 4 if b"ORB_MODES_V1" in canonical else 3 if b"ORB_PRESENTATION_V1" in canonical else 2 if tuple(map(int, binary_version(canonical).split("."))) >= (0, 8073) else 1,
                     }

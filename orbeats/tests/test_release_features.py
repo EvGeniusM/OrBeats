@@ -235,11 +235,63 @@ def main_artifact(tmp_path):
     return path
 
 
+@pytest.mark.parametrize(
+    "blob, level",
+    [
+        (b"", 0),
+        (b"OrBeats without markers", 0),
+        (b"x ORB_CHROMA_V1 y", 1),
+        (b"ORB_CHROMA_V3\0ORB_CHROMA_V1\0", 3),
+        (b"ORB_CHROMA_V6\0", 6),
+        (None, 0),
+    ],
+)
+def test_chroma_level_is_the_highest_embedded_marker(blob, level):
+    assert library.chroma_level(blob) == level
+
+
+def test_bundled_chroma_plugin_is_never_offered_an_upstream_replacement(monkeypatch):
+    feed(monkeypatch, manifest())
+    r = updates.check("0.8078", None, main_chroma=6)
+    main = r["versions"]["main"]
+    # Upstream 0.8079 is numerically newer, but its release declares no Chroma.
+    assert main["update_available"] is False
+    assert main["fork_chroma_level"] == 6
+    assert "Chroma level 6" in main["reason"]
+    assert r["versions"]["app"]["update_available"] is False
+
+
+def test_bundled_plugin_without_chroma_keeps_the_numeric_comparison(monkeypatch):
+    feed(monkeypatch, manifest())
+    main = updates.check("0.8078", None, main_chroma=0)["versions"]["main"]
+    assert main["update_available"] is True
+    assert "fork_chroma_level" not in main and "reason" not in main
+
+
+def console_with_plugin(monkeypatch, elf):
+    import test_companion_management as management
+
+    f = management.Console({PLUGIN: elf} if elf is not None else {})
+    monkeypatch.setattr(library, "FTP", lambda: f)
+    return f
+
+
+def test_release_without_chroma_never_replaces_a_chroma_console_plugin(monkeypatch, tmp_path):
+    blob = main_artifact(tmp_path).read_bytes()
+    feed(monkeypatch, manifest(blob), blob)
+    f = console_with_plugin(monkeypatch, b"\x7fELF" + b"\0" * 60 + b"=== OrBeats v0.8093 started ===\0ORB_CHROMA_V6\0")
+    monkeypatch.setattr(library, "deploy_plugin", lambda *a, **k: pytest.fail("must not install"))
+    with pytest.raises(ValueError, match="Chroma level 6"):
+        updates.install(CONFIG, "main")
+    assert not f.writes and not f.deletes
+
+
 @pytest.mark.parametrize("kind", ["main", "extras"])
 def test_verified_release_reaches_only_explicit_installer(monkeypatch, tmp_path, kind):
     source = main_artifact(tmp_path) if kind == "main" else artifact(tmp_path)
     blob = source.read_bytes()
     feed(monkeypatch, manifest(blob), blob)
+    console_with_plugin(monkeypatch, None)  # A console without Chroma accepts the upstream plugin.
     calls = []
 
     def install(config, path, **kwargs):
@@ -373,3 +425,29 @@ def test_settings_updates_share_compact_connection_column_without_form_side_effe
         node = parser.nodes[element]
         assert node["attrs"]["type"] == "button"
         assert not any(tag == "form" for tag, _ in node["parents"])
+
+
+def test_settings_explain_why_a_chroma_plugin_is_not_offered_the_upstream_update():
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node required for executable UI checks")
+    source = (ROOT / "orbeats/webapp/static/companion.js").read_text(encoding="utf-8")
+    body = source[source.index("function updateSummary(r)"):source.index("// end updateSummary")]
+    program = r'''
+const vm=require('vm');const ctx=vm.createContext({});vm.runInContext(JSON.parse(process.argv[1]),ctx);
+const v=(main)=>({message:"Checked.",versions:{app:{current:"0.1.23",latest:"0.1.23",update_available:false},main}});
+console.log(JSON.stringify([
+  vm.runInContext("updateSummary", ctx)(v({current:"0.8093",latest:"0.8100",update_available:false,fork_chroma_level:6,reason:"Has Chroma level 6."})),
+  vm.runInContext("updateSummary", ctx)(v({current:"0.8078",latest:"0.8079",update_available:true})),
+  vm.runInContext("updateSummary", ctx)({message:"Update check unavailable."})]));
+'''
+    result = subprocess.run([node, "-e", program, json.dumps(body)], capture_output=True, check=True, encoding="utf-8")
+    chroma, plain, offline = json.loads(result.stdout)
+    assert chroma["blockMain"] is True and "Has Chroma level 6." in chroma["text"]
+    assert "(update available)" not in chroma["text"]
+    assert plain["blockMain"] is False and "main: bundled 0.8078, latest 0.8079 (update available)" in plain["text"]
+    assert offline == {"text": "Update check unavailable.", "blockMain": False}
+    assert 'const summary = updateSummary(r);' in source and '$("release-main").disabled = summary.blockMain;' in source

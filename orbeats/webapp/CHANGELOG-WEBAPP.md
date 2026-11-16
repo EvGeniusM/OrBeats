@@ -1,3 +1,14 @@
+## 0.7.40-orb.11 — upstream plugin updates never replace a Chroma build, unreleased
+
+- “Check GitHub releases” no longer offers the upstream main plugin when the
+  bundled plugin declares Chroma (`ORB_CHROMA_V<n>`): the upstream release has
+  no Chroma, so a higher number would still remove it. Settings shows the reason
+  and disables “Install latest main plugin”.
+- Installing the upstream main plugin is refused, before anything is written,
+  when its Chroma level is below the level of the plugin on the console.
+- The Chroma level is read by one function, `library_manager.chroma_level()`,
+  also used for the capability file.
+
 ## 0.7.40-orb.10 — upstream 0.1.23 merged, unreleased
 
 Fork versions are now `<upstream base>-orb.<n>`: former 0.7.39–0.7.47 are

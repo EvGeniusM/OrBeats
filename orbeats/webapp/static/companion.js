@@ -220,6 +220,14 @@ function mapData(map) {
 }
 // These flags can reveal blockers, not prove that an archive will convert.
 // Keep this aligned with the fail-closed whole-pack import policy.
+function updateSummary(r) {
+	// A fork plugin with Chroma is never offered the upstream build, which has none.
+	const main = r.versions?.main;
+	const rows = r.versions ? " " + Object.entries(r.versions).map(([k, v]) => `${k}: bundled ${v.current || "unknown"}, latest ${v.latest}${v.update_available ? " (update available)" : ""}`).join(" · ") : "";
+	return {text: r.message + rows + (main?.reason ? " " + main.reason : ""), blockMain: Boolean(main?.fork_chroma_level)};
+}
+// end updateSummary
+
 function compatibility(map) {
 	// Mirrors additive_modes.SKIPPED: charts left out of an otherwise installable pack.
 	const SKIPPED_CHARACTERISTICS = ["Lightshow", "Legacy", "Lawless"];
@@ -895,7 +903,9 @@ async function initialize() {
     $("check-updates").onclick = safely(async () => {
         $("updates").textContent = "Checking official GitHub release…";
         const r = await api("/api/orbis/updates");
-        $("updates").textContent = r.message + (r.versions ? " " + Object.entries(r.versions).map(([k,v]) => `${k}: bundled ${v.current || "unknown"}, latest ${v.latest}${v.update_available ? " (update available)" : ""}`).join(" · ") : "");
+        const summary = updateSummary(r);
+        $("updates").textContent = summary.text;
+        $("release-main").disabled = summary.blockMain;
     });
     $("copy-release-link").onclick = safely(async () => { await navigator.clipboard.writeText("https://github.com/Wkrotik/OrBeats/releases/latest"); notify("Official download link copied."); });
     for (const kind of ["main", "extras"]) $("release-" + kind).onclick = safely(async () => {

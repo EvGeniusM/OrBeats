@@ -135,7 +135,7 @@ def test_install_wiring_publishes_before_library_and_undoes_on_failure():
 
 def test_plugin_deployment_records_the_marker_in_the_capability_file():
     text = (ROOT / "webapp/library_manager.py").read_text(encoding="utf8")
-    assert '"chroma": 6 if b"ORB_CHROMA_V6" in canonical else 5 if b"ORB_CHROMA_V5" in canonical else 4 if b"ORB_CHROMA_V4" in canonical else 3 if b"ORB_CHROMA_V3" in canonical else 2 if b"ORB_CHROMA_V2" in canonical else 1 if b"ORB_CHROMA_V1" in canonical else 0' in text
+    assert '"chroma": chroma_level(canonical),' in text
 
 
 def test_desktop_bundle_ships_the_module():

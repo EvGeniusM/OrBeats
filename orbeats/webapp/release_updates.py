@@ -106,18 +106,28 @@ def release():
     return manifest, prefix
 
 
-def check(main_version=None, extras_version=None):
+def chroma_reason(level):
+    return (f"This fork's plugin has Chroma level {level}; the upstream release has none, "
+            "so installing it would remove Chroma. Not offered.")
+
+
+def check(main_version=None, extras_version=None, main_chroma=0):
     try:
         manifest, _ = release()
         local = {"app": APP_VERSION, "main": main_version, "extras": extras_version}
         latest = {"app": manifest["app"], **{k: manifest["plugins"][k]["version"] for k in NAMES}}
+        versions = {
+            k: {"current": v, "latest": latest[k], "update_available": number(latest[k]) > number(v) if v else None}
+            for k, v in local.items()
+        }
+        if main_chroma:
+            # The upstream manifest declares no Chroma, so a higher number is still a downgrade.
+            versions["main"].update(update_available=False, fork_chroma_level=main_chroma,
+                                    reason=chroma_reason(main_chroma))
         return {
             "state": "checked",
             "url": PAGE,
-            "versions": {
-                k: {"current": v, "latest": latest[k], "update_available": number(latest[k]) > number(v) if v else None}
-                for k, v in local.items()
-            },
+            "versions": versions,
             "message": "Official GitHub release checked. Plugin comparisons use bundled versions; check PS4 versions separately.",
         }
     except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -143,6 +153,10 @@ def install(config, kind):
     actual = library.binary_version(canonical) if kind == "main" else extras.version(canonical)
     if actual != row["version"]:
         raise ValueError("Plugin release binary/version mismatch")
+    if kind == "main":
+        console = library.console_chroma_level(config)
+        if library.chroma_level(canonical) < console:
+            raise ValueError(chroma_reason(console).replace("Not offered.", "Nothing installed."))
     with tempfile.TemporaryDirectory(prefix="orbeats-plugin-") as tmp:
         artifact = Path(tmp) / NAMES[kind]
         artifact.write_bytes(blob)

@@ -201,9 +201,10 @@ def deploy_extras():
 def updates():
     artifact = paths.PROJECT_DIR / "orbeats.prx"
     extra = paths.PROJECT_DIR / "orbeats_extras.prx"
-    main_version = library.binary_version(library.elf_from_fself(artifact.read_bytes())) if artifact.is_file() else None
+    main = library.elf_from_fself(artifact.read_bytes()) if artifact.is_file() else None
+    main_version = library.binary_version(main) if main else None
     extras_version = extras.version(library.elf_from_fself(extra.read_bytes())) if extra.is_file() else None
-    return release_updates.check(main_version, extras_version)
+    return release_updates.check(main_version, extras_version, main_chroma=library.chroma_level(main))
 
 
 @router.post("/updates/{kind}")
