@@ -1,4 +1,21 @@
-## 0.5410 — descriptive difficulty metadata no longer refuses a map, unreleased
+## 0.5403-orb.11 — upstream 0.1.23 merged, unreleased
+
+Fork versions are now `<upstream base>-orb.<n>`, so they no longer take the
+numbers of upstream releases: former 0.5401–0.5410 are 0.5400-orb.1–10.
+
+- Merged upstream pipeline 0.5401–0.5403 (desktop 0.1.23): editor metadata
+  aliases, hex palettes, signed arc tangents, early installed-revision skip,
+  local conversion template, wall-layer archive check, batch removal.
+- Kept one-link chains (`c` = 1) with upstream's signed arc tangents.
+- The early skip of an already-installed revision is not used for a vanilla
+  subset request, for a revision installed only as a vanilla subset, or for a
+  Chroma-flagged map while the plugin declares Chroma: those take the full
+  path, which reuses the listed song and adds its Chroma sidecar.
+- The wall-layer check also inspects Chroma-flagged archives; installation
+  still checks them against the deployed plugin.
+- Batch removal also deletes the map's `-chroma.bin` sidecar.
+
+## 0.5400-orb.10 — descriptive difficulty metadata no longer refuses a map, unreleased
 
 - `_information`, `_warnings` (lists of short strings) and `_settings`
   (SongCore/Heck recommended player settings, bounded size) in Info or
@@ -8,7 +25,7 @@
   `information`/`warnings`/`settings` take the same path. Malformed values
   still refuse. BeatSaver 465b8 was refused for `_settings`.
 
-## 0.5409 — default audio limit 780 s, unreleased
+## 0.5400-orb.9 — default audio limit 780 s, unreleased
 
 - The host default audio length is 780 s (was 600 s): the longest length
   played on PS4 so far (2026-11-12, plugin 0.8079: a 780 s dense synthetic
@@ -16,7 +33,7 @@
   variants were not played. The developer override still reaches at most the
   native reader's 1800 s and may not go below the default.
 
-## 0.5408 — Lightshow, Legacy and Lawless charts are left out, unreleased
+## 0.5400-orb.8 — Lightshow, Legacy and Lawless charts are left out, unreleased
 
 - A pack with `Lightshow` (lights only, no notes), `Legacy` (an older version
   of the map) or `Lawless` sets no longer refuses the whole pack: those charts
@@ -31,7 +48,7 @@
 - V4 packs: the normalizer leaves the charts out and passes the list to the
   importer (`_orbeatsSkipped`, bounded and checked).
 
-## 0.5407 — Chroma lightID (requires plugin 0.8093), unreleased
+## 0.5400-orb.7 — Chroma lightID (requires plugin 0.8093), unreleased
 
 - With a plugin that declares `ORB_CHROMA_V6`, `lightID`/`_lightID` of light
   events of types 0-4 is written to the sidecar as light indices, through
@@ -45,7 +62,7 @@
   types, and environments outside the stock list, keep whole-group colours too.
 - The sidecar format is unchanged (the light list exists since `BSDACHR1`).
 
-## 0.5406 — Chroma environment copies (requires plugin 0.8089), unreleased
+## 0.5400-orb.6 — Chroma environment copies (requires plugin 0.8089), unreleased
 
 - With a plugin that declares `ORB_CHROMA_V5`, environment entries may carry
   `duplicate` (`_duplicate` in V2), an integer 1-100. Such charts are written
@@ -53,7 +70,7 @@
   refused.
 - The Chroma sidecar cap is 16 MiB (was 8 MiB); 34aa3 KDA (9.7 MiB) now fits.
 
-## 0.5405 — Chroma static environment (requires plugin 0.8088), unreleased
+## 0.5400-orb.5 — Chroma static environment (requires plugin 0.8088), unreleased
 
 - With a plugin that declares `ORB_CHROMA_V4`, a chart's `environment`
   (`_environment` in V2) is accepted when every entry uses only `id`,
@@ -73,7 +90,7 @@
   BeatSaver 34aa3).
 - Installs and the BeatSaver download check accept Chroma levels 1 to 4.
 
-## 0.5404 — Chroma V2 light gradients (requires plugin 0.8086), unreleased
+## 0.5400-orb.4 — Chroma V2 light gradients (requires plugin 0.8086), unreleased
 
 - With a plugin that declares `ORB_CHROMA_V3`, V2 events may carry
   `_lightGradient` (`_duration` in beats, `_startColor`, `_endColor`, optional
@@ -84,7 +101,7 @@
   V3 `easing`/`lerpType` and `_propID` still refuse the map.
 - Installs and the BeatSaver download check accept Chroma levels 1, 2 and 3.
 
-## 0.5403 — Chroma ring and laser parameters (requires plugin 0.8084), unreleased
+## 0.5400-orb.3 — Chroma ring and laser parameters (requires plugin 0.8084), unreleased
 
 - With a plugin that declares `ORB_CHROMA_V2`, V2 events may carry `_direction`,
   `_lockPosition`, `_speed`/`_preciseSpeed`, `_step`, `_prop`, `_rotation`,
@@ -98,7 +115,7 @@
   only keeps the strict level-1 whitelist.
 - Python- and C++-side reference files cross-checked in tests. Not verified on PS4.
 
-## 0.5402 — Chroma level-1 colours (requires plugin 0.8080), unreleased
+## 0.5400-orb.2 — Chroma level-1 colours (requires plugin 0.8080), unreleased
 
 - With a plugin that declares `ORB_CHROMA_V1`, V2/V3 maps may carry
   `color`/`_color` on basic light events, colour notes, arcs, chains and walls,
@@ -120,7 +137,7 @@
 - The Python encoder's reference file is decoded by the native reader in tests.
   Not verified on PS4.
 
-## 0.5401 — Opt-in vanilla subset, overbright lights, one-link chains, unreleased
+## 0.5400-orb.1 — Opt-in vanilla subset, overbright lights, one-link chains, unreleased
 
 - New opt-in `--vanilla-subset` (with `--additive-install` only; default
   behaviour unchanged: a mod-dependent pack is still refused whole). It keeps
@@ -152,6 +169,44 @@
 - Host-verified on the real pack 475ef (735 s): default download refuses;
   the subset imports five Lawless charts as Standard with the developer length
   override. Not installed or played on a console. Plugin unchanged.
+## 0.5403 — Legacy editor metadata and actionable refusals
+
+- Normalize only validated V3 legacy editor cursor/bookmark aliases; reject
+  ambiguous modern/legacy values, malformed bookmarks and gameplay/mod fields.
+- Explain unsupported wall dimensions/durations, lighting types/timing, chain
+  bounds and mod declarations without deleting or clamping authored objects.
+- Retained score-identity conflicts explicitly refuse automatic replacement;
+  preserve existing score records and immutable collision checks.
+
+## 0.5402 — Batch removals and faithful import edge cases
+
+- Preserve bounded positive source BPM bursts and signed native arc tangents;
+  keep ordinary base-BPM, wall/note geometry, mod and ownership guards.
+- Handle independent source/resampled audio endpoint rounding (one sample at
+  each clock); keep strict contiguous BPM coverage and beat boundaries.
+- Admit explicit Info editor provenance and empty V2 reserved editor fields;
+  refuse nonempty V2 gameplay fields and real mod-dependent customEvents.
+- Bound only the menu preview to available audio and 1..30 seconds; gameplay
+  audio/timing stay unchanged and adjusted previews are reported.
+- Reuse the setup-validated local template instead of downloading a full console
+  bundle for each new map. Generated bundles still undergo strict validation.
+- Remove selected maps with one closed-title connection, lock and manifest CAS;
+  preserve a template before deleting the last map and report unfinished cleanup.
+- Public archive wall inspection reports exact-revision blockers without console
+  contact. No parallel console writers or silent geometry/effect removal.
+
+## 0.5401 — InfoV4 hex colors and early installed-version checks
+
+- Decode documented eight-digit InfoV4 hexadecimal RGBA colors without changing
+  authored channels; retain legacy object colors and unsupported-feature checks.
+- Check downloaded BeatSaver identity/version against an existing manifest's
+  provenance before template loading, normalization, audio conversion or previews.
+  Verify that map's installed bundle/cover/preview and unchanged library before
+  reporting success; do not audit unrelated maps, upload, repair or replace files.
+- Changed revisions, local folders and missing/unproven provenance retain normal
+  conversion and the final immutable-content collision guard.
+- Explain why PS4 2.04 refuses wall layers above2: its native V4 converter would
+  move them to the floor. Do not clamp/drop/rewrite authored walls.
 
 ## 0.5400 — OrBeats branding cleanup
 

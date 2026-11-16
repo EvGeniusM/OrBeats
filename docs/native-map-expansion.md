@@ -80,7 +80,7 @@ rotation events have their own native preservation path.
   environments or unknown runtime requirements. Do not silently strip their
   gameplay/visual behaviours.
 - Chroma is supported only at level 1, and only with a plugin that declares
-  `ORB_CHROMA_V1` (plugin 0.8083 candidate, pipeline 0.5402; colours partly
+  `ORB_CHROMA_V1` (plugin 0.8083 candidate, pipeline 0.5400-orb.2; colours partly
   verified on PS4). Accepted keys: `color`/`_color` on basic light events, colour notes,
   arcs (head), chains and walls; `lightID`/`_lightID` are validated and accepted
   but the colour is applied to the whole light group until stage 3b. Every other
@@ -96,7 +96,7 @@ rotation events have their own native preservation path.
   (seen on PS4), so a per-type index would not match; a dropped event simply
   never asks, and an event without a record keeps the game colour. Chain links, mirrored notes and bombs keep
   game colours. Without the sidecar every hook calls the original code.
-- Chroma level 2 (plugin 0.8084 / pipeline 0.5403, `ORB_CHROMA_V2`): ring
+- Chroma level 2 (plugin 0.8084 / pipeline 0.5400-orb.3, `ORB_CHROMA_V2`): ring
   rotation and zoom (`direction`, `rotation`, `step`, `prop`, `speed`, V2
   multipliers, `_reset`, `_counterSpin`, `nameFilter`) and lasers
   (`speed`/`_preciseSpeed`, `direction`, `lockPosition`/`lockRotation`). Ring
@@ -104,13 +104,13 @@ rotation events have their own native preservation path.
   matrix); ring zoom and `nameFilter` are not verified yet.
   Differences from PC: ring propagation is an integer in the game; a single
   (non-paired) laser locked while switched off resets its position.
-- Chroma level 3 (plugin 0.8086 / pipeline 0.5404 candidate, `ORB_CHROMA_V3`,
+- Chroma level 3 (plugin 0.8086 / pipeline 0.5400-orb.4 candidate, `ORB_CHROMA_V3`,
   not verified on PS4): V2 `_lightGradient` with Chroma's easings except
   `easeStep`, played by the game's own light `ColorTween`. Difference from PC:
   on flash/fade events the gradient replaces the fade. Easing/lerpType outside a
   gradient (V3 transitions), HSV and `_propID` remain refused. Gradients ran on
   PS4 with 0.8086 (279 on ed9d, no fallback).
-- Chroma level 4 (plugin 0.8088 / pipeline 0.5405, `ORB_CHROMA_V4`,
+- Chroma level 4 (plugin 0.8088 / pipeline 0.5400-orb.5, `ORB_CHROMA_V4`,
   `BSDACHR3`; switching objects off ran on PS4 with 0.8088 on Monstercat and
   Dragons, regex and transform entries not yet seen on hardware): static environment — `environment` /
   `_environment` entries with `active`, `scale`, `position`/`localPosition`,
@@ -123,7 +123,7 @@ rotation events have their own native preservation path.
   (the game rewrites them each frame; Chroma patches that), and a scene root's
   index is its sibling index (0). `lightID`, `geometry`, `track`,
   materials, other components and custom events remain refused.
-- Chroma level 5 (plugin 0.8089 / pipeline 0.5406 candidate, `ORB_CHROMA_V5`,
+- Chroma level 5 (plugin 0.8089 / pipeline 0.5400-orb.6 candidate, `ORB_CHROMA_V5`,
   `BSDACHR4`, not verified on PS4): `duplicate` (1-100 copies) for objects made
   only of light components; copies get the original's light manager and are
   registered, later entries find them as `<name>(Clone)`. Other components
@@ -131,7 +131,7 @@ rotation events have their own native preservation path.
   no Zenject container to fill their injected fields. Unlocks FitBeat
   (1dcf4/1dcf5/1dcf9) and BigMirror (2c327). The Chroma sidecar cap is 16 MiB.
   Copies were seen on PS4 with 0.8091/0.8092 (see the hardware matrix).
-- Chroma level 6 (plugin 0.8093 / pipeline 0.5407 candidate, `ORB_CHROMA_V6`,
+- Chroma level 6 (plugin 0.8093 / pipeline 0.5400-orb.7 candidate, `ORB_CHROMA_V6`,
   not verified on PS4): `lightID`/`_lightID` of light events of types 0-4
   changes single lights. Ids go through Chroma's light-ID table of the chart's
   stock environment (from Aeroluna/Heck, MIT); the plugin keeps Chroma's light
@@ -143,12 +143,12 @@ rotation events have their own native preservation path.
   fade colours whole groups. The game's strobe filter merges equal-time events,
   so lightID shows need the “All effects” setting (on PC as well). `_propID`
   remains refused.
-- Left-out characteristics (pipeline 0.5408): `Lightshow` (no notes),
+- Left-out characteristics (pipeline 0.5400-orb.8): `Lightshow` (no notes),
   `Legacy` (older version of the map) and, for now, `Lawless` charts are left
   out of an otherwise installable pack and named in the install report and in
   the search badge. Lawless is deferred (planned as its own library entry).
   Any other characteristic outside the five native ones still refuses the pack.
-- Opt-in exception (pipeline 0.5401, `--vanilla-subset` / “Add vanilla part”):
+- Opt-in exception (pipeline 0.5400-orb.1, `--vanilla-subset` / “Add vanilla part”):
   when a pack ALSO contains difficulties with no declared requirements, only
   those are installed, unchanged, and everything left out is listed. A mod-free
   `Lawless` set becomes `Standard` only when no Standard chart remains; such an
@@ -162,7 +162,7 @@ rotation events have their own native preservation path.
   geometry beyond the validated vanilla bounds and no nonempty V2/V3 waypoints.
 - Native advanced difficulties share one verified sample/BPM timeline. Different
   per-difficulty BPM-region layouts refuse, even if the music file is shared.
-- Existing finite bounds remain: audio up to 780 seconds (pipeline 0.5409; played
+- Existing finite bounds remain: audio up to 780 seconds (pipeline 0.5400-orb.9; played
   on PS4 with plugin 0.8079: a 780 s synthetic Vorbis song and the 735 s map
   475ef; the native reader accepts 1800; longer than 780 is unproven on PS4
   memory and reachable only via

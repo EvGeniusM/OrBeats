@@ -189,7 +189,7 @@ Easy/Normal/Hard10, Expert12, ExpertPlus16. Positive authored speed is unchanged
 missing jump offset is0. The importer reports default resolution. Mod-dependent
 charts remain unsupported; a mixed pack is not silently stripped of requirements.
 
-### Vanilla part of a mod-assisted pack (opt-in, pipeline 0.5401 / app 0.7.39)
+### Vanilla part of a mod-assisted pack (opt-in, pipeline 0.5400-orb.1 / app 0.7.38-orb.1)
 
 Discover shows “Vanilla part” when a pack mixes mod-dependent charts with
 mod-free ones. “Add vanilla part” (CLI: `--additive-install --vanilla-subset`)

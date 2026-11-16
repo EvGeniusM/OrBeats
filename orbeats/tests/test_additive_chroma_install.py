@@ -161,7 +161,7 @@ def test_search_label_lifts_chroma_only_for_a_capable_plugin():
 const vm=require('vm');
 for (const capable of [false, true]) {
   const ctx=vm.createContext({});
-  vm.runInContext("let chromaCapable=" + capable + ";" + JSON.parse(process.argv[1]), ctx);
+  vm.runInContext("const state={wallChecks:new Map()};let chromaCapable=" + capable + ";" + JSON.parse(process.argv[1]), ctx);
   const out=vm.runInContext(`
 const chart={characteristic:'Standard',difficulty:'Expert',ne:false,me:false,chroma:false,cinema:false};
 const map=(diffs)=>({versions:[{diffs}]});

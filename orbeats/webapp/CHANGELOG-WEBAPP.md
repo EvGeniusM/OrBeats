@@ -1,4 +1,14 @@
-## 0.7.47 — Chroma maps are recognised without a manual plugin check, unreleased
+## 0.7.40-orb.10 — upstream 0.1.23 merged, unreleased
+
+Fork versions are now `<upstream base>-orb.<n>`: former 0.7.39–0.7.47 are
+0.7.38-orb.1–9.
+
+- Merged upstream 0.7.39–0.7.40: known-incompatibility filter, wall-layer check
+  in Details, batch removal, existing-profile startup.
+- The plugin Chroma check refreshes results through the filter, and a wall check
+  also updates the “Vanilla part” state of install buttons.
+
+## 0.7.38-orb.9 — Chroma maps are recognised without a manual plugin check, unreleased
 
 - The read-only plugin check now runs once at startup. Before, search learned
   the plugin's Chroma level only after “Check plugin version” in Settings, so
@@ -6,7 +16,7 @@
   start. Shown results are redrawn when the answer changes. A console that is
   off or not configured keeps Chroma blocked, as before.
 
-## 0.7.46 — left-out charts are named, unreleased
+## 0.7.38-orb.8 — left-out charts are named, unreleased
 
 - Search: Lightshow, Legacy and Lawless charts no longer mark a pack “Not
   compatible”; the badge text says they will not be installed. A pack with
@@ -23,32 +33,32 @@
   button, without the extra confirmation dialog; the request still carries
   the explicit `vanilla_subset` flag.
 
-## 0.7.45 — Chroma level 6, unreleased
+## 0.7.38-orb.7 — Chroma level 6, unreleased
 
 - Plugin setup records `chroma: 6` for a plugin with `ORB_CHROMA_V6`
   (per-light `lightID`); Chroma maps stay installable with levels 1 to 6.
 
-## 0.7.44 — Chroma level 5, unreleased
+## 0.7.38-orb.6 — Chroma level 5, unreleased
 
 - Plugin setup records `chroma: 5` for a plugin with `ORB_CHROMA_V5`
   (environment copies); Chroma maps stay installable with levels 1 to 5.
 
-## 0.7.43 — Chroma level 4, unreleased
+## 0.7.38-orb.5 — Chroma level 4, unreleased
 
 - Plugin setup records `chroma: 4` for a plugin with `ORB_CHROMA_V4` (static
   environment); Chroma maps stay installable with levels 1 to 4.
 
-## 0.7.42 — Chroma level 3, unreleased
+## 0.7.38-orb.4 — Chroma level 3, unreleased
 
 - Plugin setup records `chroma: 3` for a plugin with `ORB_CHROMA_V3` (light
   gradients); Chroma maps stay installable with levels 1, 2 and 3.
 
-## 0.7.41 — Chroma level reported by plugin setup, unreleased
+## 0.7.38-orb.3 — Chroma level reported by plugin setup, unreleased
 
 - Plugin setup records `chroma: 2` for a plugin with `ORB_CHROMA_V2` (rings and
   lasers), `1` for colours only; installs pass that level to the importer.
 
-## 0.7.40 — Chroma label follows the plugin capability, unreleased
+## 0.7.38-orb.2 — Chroma label follows the plugin capability, unreleased
 
 - A BeatSaver map flagged Chroma is shown as “Needs validation” instead of
   “Not compatible” only when the installed plugin declares `ORB_CHROMA_V1`
@@ -56,7 +66,7 @@
   Vivify still block. Without the capability nothing changes.
 - The desktop backend bundles `tools/additive_chroma.py`.
 
-## 0.7.39 — Explicit “Vanilla part” installs, unreleased
+## 0.7.38-orb.1 — Explicit “Vanilla part” installs, unreleased
 
 - Discover labels a pack that has mod-dependent charts AND at least one
   mod-free chart (including a mod-free Lawless copy) as “Vanilla part” instead
@@ -67,7 +77,24 @@
   not treated as missing metadata.
 - The install queue keeps the choice per entry, including retry and the
   paused-queue restore after a service update.
-- Requires pipeline 0.5401. Main plugin unchanged; no console deployment.
+- Requires pipeline 0.5400-orb.1. Main plugin unchanged; no console deployment.
+## 0.7.40 — Existing-profile startup and aligned checkbox
+
+- Completed local import history avoids unnecessary first-setup navigation for
+  older working profiles; it never substitutes for validated template proof.
+- Pending extraction cleanup always forces Setup. New profiles still start there;
+  the explicit Settings setup button remains available and startup never uses FTP.
+- Align checkbox/text horizontally with an 18px control, 44px label target,
+  keyboard focus and wrapping filters on narrow screens.
+
+## 0.7.39 — Known-incompatibility filter and batch removal
+
+- Hide known unsupported search results by default; unknown results stay visible.
+  Filtering is per search page and does not imply all visible maps are compatible.
+- Details offers an explicit archive download to check wall layers/dimensions;
+  session results are bound to the exact revision hash, never merely a map title.
+- Selected removals use one transaction instead of repeated per-map requests.
+  Keep confirmation, busy/origin guards, final refresh and uncertain-result warnings.
 
 ## 0.7.38 — OrBeats branding cleanup, unreleased
 
