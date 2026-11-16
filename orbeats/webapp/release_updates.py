@@ -19,6 +19,11 @@ APP_VERSION = "0.1.23"
 API = f"https://api.github.com/repos/{REPO}/releases/latest"
 PAGE = f"https://github.com/{REPO}/releases/latest"
 NAMES = {"main": "orbeats.prx", "extras": "orbeats_extras.prx"}
+# This fork ships its own app, main plugin and Extras. Upstream releases are adapted
+# and integrated into the fork first, never installed over a fork build.
+FORK_BUILD = True
+FORK_REASON = ("This is a fork build; upstream {latest} is integrated into the fork first "
+               "and released as a fork build, not installed directly.")
 
 
 def number(value):
@@ -120,15 +125,22 @@ def check(main_version=None, extras_version=None, main_chroma=0):
             k: {"current": v, "latest": latest[k], "update_available": number(latest[k]) > number(v) if v else None}
             for k, v in local.items()
         }
+        if FORK_BUILD:
+            for row in versions.values():
+                row.update(update_available=False, reason=FORK_REASON.format(latest=row["latest"]))
         if main_chroma:
             # The upstream manifest declares no Chroma, so a higher number is still a downgrade.
-            versions["main"].update(update_available=False, fork_chroma_level=main_chroma,
-                                    reason=chroma_reason(main_chroma))
+            main = versions["main"]
+            main.update(update_available=False, fork_chroma_level=main_chroma,
+                        reason=" ".join(filter(None, [main.get("reason"), chroma_reason(main_chroma)])))
         return {
             "state": "checked",
             "url": PAGE,
             "versions": versions,
-            "message": "Official GitHub release checked. Plugin comparisons use bundled versions; check PS4 versions separately.",
+            "fork": FORK_BUILD,
+            "message": "Upstream GitHub release checked. Fork builds are not replaced: upstream changes are integrated into the fork first."
+            if FORK_BUILD
+            else "Official GitHub release checked. Plugin comparisons use bundled versions; check PS4 versions separately.",
         }
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return {
@@ -141,6 +153,8 @@ def check(main_version=None, extras_version=None, main_chroma=0):
 def install(config, kind):
     if kind not in NAMES:
         raise ValueError("Unknown plugin")
+    if FORK_BUILD:
+        raise ValueError("This is a fork build; upstream releases are integrated into the fork first. Nothing installed.")
     manifest, prefix = release()
     row = manifest["plugins"][kind]
     blob = read(prefix + row["asset"], 2000000)

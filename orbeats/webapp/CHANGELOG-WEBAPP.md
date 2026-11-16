@@ -1,3 +1,13 @@
+## 0.7.40-orb.12 — the fork installs no upstream build, unreleased
+
+- The app, main plugin and Extras are fork builds (`release_updates.FORK_BUILD`).
+  “Check GitHub releases” still shows upstream's latest versions, as the signal
+  to integrate them, but offers none of them: upstream releases are adapted and
+  integrated into the fork first, then released as fork builds.
+- “Install latest main plugin” and “Install latest Extras” are disabled after
+  the check, and the server refuses them before any download or console access.
+- The Chroma-level guard from orb.11 stays as a second line of defence.
+
 ## 0.7.40-orb.11 — upstream plugin updates never replace a Chroma build, unreleased
 
 - “Check GitHub releases” no longer offers the upstream main plugin when the

@@ -15,6 +15,14 @@ from test_companion_management import Console, CONFIG, PLUGIN, INI
 import library_manager as library
 
 ROOT = Path(__file__).resolve().parents[2]
+# The fork's default, read before the fixture below switches it off.
+FORK_DEFAULT = updates.FORK_BUILD
+
+
+@pytest.fixture(autouse=True)
+def upstream_release_mode(monkeypatch):
+    # Upstream's own tests exercise the upstream install path; fork tests opt back in.
+    monkeypatch.setattr(updates, "FORK_BUILD", False)
 
 
 def artifact(tmp_path):
@@ -268,6 +276,33 @@ def test_bundled_plugin_without_chroma_keeps_the_numeric_comparison(monkeypatch)
     assert "fork_chroma_level" not in main and "reason" not in main
 
 
+def test_this_fork_is_a_fork_build_by_default():
+    assert FORK_DEFAULT is True
+
+
+def test_fork_build_is_never_offered_upstream_builds(monkeypatch):
+    monkeypatch.setattr(updates, "FORK_BUILD", True)
+    feed(monkeypatch, manifest())
+    r = updates.check("0.8078", "0.0001", main_chroma=6)
+    assert r["state"] == "checked" and r["fork"] is True
+    assert "integrated into the fork first" in r["message"]
+    for kind in ("app", "main", "extras"):
+        row = r["versions"][kind]
+        # Upstream's version stays visible as the signal to integrate it.
+        assert row["update_available"] is False and row["latest"]
+        assert "fork build" in row["reason"]
+    assert "Chroma level 6" in r["versions"]["main"]["reason"]
+
+
+@pytest.mark.parametrize("kind", ["main", "extras"])
+def test_fork_build_never_downloads_or_installs_upstream_builds(monkeypatch, kind):
+    monkeypatch.setattr(updates, "FORK_BUILD", True)
+    monkeypatch.setattr(updates, "read", lambda *_: pytest.fail("must not download"))
+    monkeypatch.setattr(library, "connection", lambda _: pytest.fail("must not connect"))
+    with pytest.raises(ValueError, match="fork build"):
+        updates.install(CONFIG, kind)
+
+
 def console_with_plugin(monkeypatch, elf):
     import test_companion_management as management
 
@@ -449,5 +484,12 @@ console.log(JSON.stringify([
     assert chroma["blockMain"] is True and "Has Chroma level 6." in chroma["text"]
     assert "(update available)" not in chroma["text"]
     assert plain["blockMain"] is False and "main: bundled 0.8078, latest 0.8079 (update available)" in plain["text"]
-    assert offline == {"text": "Update check unavailable.", "blockMain": False}
+    assert offline == {"text": "Update check unavailable.", "blockMain": False, "blockExtras": False}
+    assert chroma["blockExtras"] is False and plain["blockExtras"] is False
+    fork = json.loads(subprocess.run([node, "-e", r'''
+const vm=require('vm');const ctx=vm.createContext({});vm.runInContext(JSON.parse(process.argv[1]),ctx);
+console.log(JSON.stringify(vm.runInContext("updateSummary", ctx)({message:"Fork.",fork:true,versions:{extras:{current:"0.0009",latest:"0.0010",update_available:false,reason:"Fork build."}}})));
+''', json.dumps(body)], capture_output=True, check=True, encoding="utf-8").stdout)
+    assert fork == {"text": "Fork. extras: bundled 0.0009, latest 0.0010", "blockMain": True, "blockExtras": True}
     assert 'const summary = updateSummary(r);' in source and '$("release-main").disabled = summary.blockMain;' in source
+    assert '$("release-extras").disabled = summary.blockExtras;' in source
