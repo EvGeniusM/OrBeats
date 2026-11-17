@@ -33,12 +33,13 @@ inline bool chroma_getter_trampoline(const unsigned char* code, uintptr_t addres
     memcpy(p, jump, 6); p += 6; memcpy(p, &next, 8); p += 8;    // continue after the prefix
     return (size_t)(p - out) == kChromaGetterTrampoline;
 }
-// Relocated entry for GameplayCoreSceneSetupData.LoadTransformedBeatmapDataAsync.
-// Its copied prefix would include a RIP-relative MOV. Accepted prefix only:
-//   55 | 48 89 E5 | 41 57 | 41 56 | 53 | 48 83 EC 58 | 4C 8B 3D d32   (20 bytes)
+// Relocated entry for GameplayCoreSceneSetupData.LoadTransformedBeatmapDataAsync
+// (frame 0x58) and TrackLaneRing.LateUpdateRing (frame 0x28, stage 5c2). Their
+// copied prefix would include a RIP-relative MOV. Accepted prefix only:
+//   55 | 48 89 E5 | 41 57 | 41 56 | 53 | 48 83 EC <frame> | 4C 8B 3D d32   (20 bytes)
 static const size_t kChromaLoadPrefix = 20, kChromaLoadTrampoline = 40;
-inline bool chroma_load_trampoline(const unsigned char* code, uintptr_t address, unsigned char* out, size_t capacity) {
-    static const unsigned char head[] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x53, 0x48, 0x83, 0xec, 0x58, 0x4c, 0x8b, 0x3d};
+inline bool chroma_load_trampoline(const unsigned char* code, uintptr_t address, unsigned char* out, size_t capacity, uint8_t frame = 0x58) {
+    const unsigned char head[] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x53, 0x48, 0x83, 0xec, frame, 0x4c, 0x8b, 0x3d};
     if (!code || !out || capacity < kChromaLoadTrampoline || address > UINTPTR_MAX - 0x1000 || memcmp(code, head, sizeof(head))) return false;
     int32_t displacement = 0; memcpy(&displacement, code + 16, 4);
     const uintptr_t next = address + kChromaLoadPrefix;
@@ -46,7 +47,7 @@ inline bool chroma_load_trampoline(const unsigned char* code, uintptr_t address,
     if (displacement >= 0) { if (next > UINTPTR_MAX - (uintptr_t)displacement) return false; slot = next + (uintptr_t)displacement; }
     else { uintptr_t distance = (uintptr_t)(-(int64_t)displacement); if (next < distance) return false; slot = next - distance; }
     unsigned char* p = out;
-    memcpy(p, code, 13); p += 13;                               // pushes and sub rsp,0x58
+    memcpy(p, code, 13); p += 13;                               // pushes and sub rsp,<frame>
     *p++ = 0x49; *p++ = 0xbf; memcpy(p, &slot, 8); p += 8;      // movabs r15,slot
     *p++ = 0x4d; *p++ = 0x8b; *p++ = 0x3f;                      // mov r15,[r15] (was RIP-relative)
     *p++ = 0xff; *p++ = 0x25; memset(p, 0, 4); p += 4; memcpy(p, &next, 8); p += 8;

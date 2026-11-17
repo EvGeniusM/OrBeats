@@ -79,6 +79,92 @@ inline void chroma_env_mirror(float v[3], bool rotation) {
     if (rotation) { v[1] = -v[1]; v[2] = -v[2]; } else v[0] = -v[0];
 }
 
+// ── Stage 5c2: rings and parametric boxes moved by the environment ──────────
+// Unity layouts (passed by value like the game: Vector3 in xmm0/xmm1).
+struct EnvVec { float x, y, z; };
+struct EnvQuat { float x, y, z, w; };
+inline EnvQuat env_quat_mul(const EnvQuat& a, const EnvQuat& b) {
+    EnvQuat r = {a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+                 a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z};
+    return r;
+}
+// Unity's Quaternion * Vector3 (q v q^-1 for a unit quaternion).
+inline EnvVec env_quat_rotate(const EnvQuat& q, const EnvVec& v) {
+    const float tx = 2.0f * (q.y * v.z - q.z * v.y), ty = 2.0f * (q.z * v.x - q.x * v.z), tz = 2.0f * (q.x * v.y - q.y * v.x);
+    EnvVec r = {v.x + q.w * tx + (q.y * tz - q.z * ty), v.y + q.w * ty + (q.z * tx - q.x * tz), v.z + q.w * tz + (q.x * ty - q.y * tx)};
+    return r;
+}
+// sin/cos without libm imports: reduction to [-pi, pi], then [-pi/2, pi/2], Taylor to x^11 / x^12 (error < 1e-6).
+inline void env_sincos(float radians, float& s, float& c) {
+    const double pi = 3.14159265358979323846, two_pi = 2.0 * pi;
+    double x = radians;
+    if (!(x > -1.0e6 && x < 1.0e6)) { s = 0.0f; c = 1.0f; return; }   // NaN or absurd: no rotation
+    const double turns = x / two_pi; const long long k = (long long)(turns < 0 ? turns - 0.5 : turns + 0.5);
+    x -= (double)k * two_pi;                                            // [-pi, pi]
+    double sign_c = 1.0;
+    if (x > pi / 2) { x = pi - x; sign_c = -1.0; } else if (x < -pi / 2) { x = -pi - x; sign_c = -1.0; }
+    const double x2 = x * x;
+    const double sn = x * (1 - x2 / 6 * (1 - x2 / 20 * (1 - x2 / 42 * (1 - x2 / 72 * (1 - x2 / 110)))));
+    const double cs = 1 - x2 / 2 * (1 - x2 / 12 * (1 - x2 / 30 * (1 - x2 / 56 * (1 - x2 / 90 * (1 - x2 / 132)))));
+    s = (float)sn; c = (float)(sign_c * cs);
+}
+// Quaternion.AngleAxis(degrees, Vector3.forward).
+inline EnvQuat env_quat_z(float degrees) {
+    float s, c; env_sincos(degrees * 0.00872664626f, s, c);   // half angle: degrees * pi / 360
+    EnvQuat r = {0.0f, 0.0f, s, c};
+    return r;
+}
+// Chroma TrackLaneRingOffset.ApplyOffset for a ring with a rotation offset, in the
+// game's terms: its _posZ includes _positionOffset.z (Init, FixedUpdateRing), Chroma's
+// does not, so z along the ring's axis is lerp(posZ) - offset.z. f: interpolation factor.
+struct RingPose { EnvQuat rotation; EnvVec position; };
+inline RingPose chroma_ring_pose(const EnvQuat& offset, const EnvVec& position_offset, float prev_rot, float rot, float prev_pos, float pos,
+                                 float f) {
+    const float z = prev_pos + (pos - prev_pos) * f - position_offset.z;
+    const EnvVec forward = {0.0f, 0.0f, z};
+    const EnvVec along = env_quat_rotate(offset, forward);
+    RingPose p;
+    p.rotation = env_quat_mul(offset, env_quat_z(prev_rot + (rot - prev_rot) * f));
+    p.position.x = position_offset.x + along.x; p.position.y = position_offset.y + along.y; p.position.z = position_offset.z + along.z;
+    return p;
+}
+// Objects the frame hooks change, keyed by the managed object and checked against
+// the transform and native object it had when recorded (a freed object's address
+// may be reused by another). Sorted by key; Chroma's dictionaries overwrite.
+static const uint16_t kEnvMaxOffsets = 256;
+enum { kBoxPosition = 1, kBoxScale = 2 };
+struct EnvOffset { uintptr_t key, transform, native; uint8_t has; EnvQuat rotation; EnvVec position, scale; };
+struct ChromaEnvOffsets {
+    EnvOffset rings[kEnvMaxOffsets], boxes[kEnvMaxOffsets];
+    uint16_t ring_count, box_count;
+    uint32_t full;   // records refused because a table was full
+    // Compiled Transform setters (MethodInfo name checked), filled by the first apply;
+    // the frame hooks take the game's path until `calls` is set.
+    void *set_rotation, *set_position, *set_scale; const void *set_rotation_mi, *set_position_mi, *set_scale_mi;
+    bool calls;
+};
+inline int env_offset_find(const EnvOffset* items, uint16_t count, uintptr_t key) {
+    uint16_t lo = 0, hi = count;
+    while (lo < hi) { uint16_t mid = (uint16_t)(lo + (hi - lo) / 2); if (items[mid].key < key) lo = (uint16_t)(mid + 1); else hi = mid; }
+    return lo < count && items[lo].key == key ? lo : -1;
+}
+// The record of `key` (created zeroed when new), or NULL when the table is full.
+inline EnvOffset* env_offset_slot(EnvOffset* items, uint16_t& count, uint32_t& full, uintptr_t key) {
+    uint16_t lo = 0, hi = count;
+    while (lo < hi) { uint16_t mid = (uint16_t)(lo + (hi - lo) / 2); if (items[mid].key < key) lo = (uint16_t)(mid + 1); else hi = mid; }
+    if (lo < count && items[lo].key == key) return &items[lo];
+    if (count >= kEnvMaxOffsets) { ++full; return NULL; }
+    memmove(&items[lo + 1], &items[lo], (size_t)(count - lo) * sizeof(EnvOffset));
+    memset(&items[lo], 0, sizeof(EnvOffset)); items[lo].key = key; ++count;
+    return &items[lo];
+}
+// The live record for an object seen by a frame hook, or NULL (not ours, or reused).
+inline const EnvOffset* env_offset_live(const EnvOffset* items, uint16_t count, uintptr_t key, uintptr_t transform, uintptr_t native) {
+    if (!count) return NULL;
+    const int i = env_offset_find(items, count, key);
+    return i >= 0 && items[i].transform == transform && items[i].native == native ? &items[i] : NULL;
+}
+
 // Stage 5b copies (Chroma "duplicate"). Chroma stops above 100 found objects;
 // the plugin skips that one entry. 512 copies per level at most.
 static const unsigned kEnvMaxDuplicateFound = 100, kEnvMaxClones = 512;
@@ -158,6 +244,9 @@ struct ChromaEnvHost {
     const Api* api;
     const PaletteApis* classes;   // filled by main.cpp; may still be empty, then nothing runs
     void (*log)(const char*);
+    // Stage 5c2: set when the LateUpdateRing and Refresh hooks are in; rings and boxes
+    // then take the map's position/rotation/scale. NULL: those parts are skipped (5a).
+    ChromaEnvOffsets* offsets;
 };
 // Walks the loaded environment scenes and writes `<folder><scene>.txt`.
 // Returns the number of objects written (0 on any failure; reason in the log).

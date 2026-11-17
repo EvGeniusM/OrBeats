@@ -25,6 +25,7 @@ struct Methods {
                *scene_name, *root_count, *find_all, *components;
     const void *set_active, *set_scale, *set_local_position, *set_position, *set_local_euler, *set_euler;   // apply only
     const void *clone, *active_in_hierarchy, *destroy, *register_light;                                     // apply only (5b)
+    const void *get_local_position, *get_local_rotation, *get_local_scale, *component_transform;           // apply only (5c2)
 };
 struct Mark { void* object; unsigned flags; };
 // Shell sort by address and binary search: no libc qsort/bsearch imports.
@@ -56,8 +57,11 @@ struct Walk {
     void* mono_type;   // typeof(MonoBehaviour); the dump lists each object's classes when set
     void* light_manager;   // FieldInfo LightWithIdMonoBehaviour._lightManager (0x28), apply only
     bool with_components;
+    ChromaEnvOffsets* offsets;   // 5c2: rings and boxes movable (hooks in, classes and methods checked)
+    void *ring_class, *box_class;
     Walk(const Api& api, const PaletteApis& classes, void (*l)(const char*))
-        : a(api), c(classes), log(l), failed(false), what(""), marks(NULL), mark_count(0), mono_type(NULL), light_manager(NULL), with_components(false) { memset(&m, 0, sizeof(m)); }
+        : a(api), c(classes), log(l), failed(false), what(""), marks(NULL), mark_count(0), mono_type(NULL), light_manager(NULL), with_components(false),
+          offsets(NULL), ring_class(NULL), box_class(NULL) { memset(&m, 0, sizeof(m)); }
     ~Walk() { free(marks); }
 
     void* call(const void* method, void* object, void** args, const char* label) {
@@ -205,6 +209,12 @@ static bool collect(Walk& w, Collected& out, bool apply) {
         m.set_active = w.method(go_class, "SetActive", 1); m.set_scale = w.method(tr_class, "set_localScale", 1);
         m.set_local_position = w.method(tr_class, "set_localPosition", 1); m.set_position = w.method(tr_class, "set_position", 1);
         m.set_local_euler = w.method(tr_class, "set_localEulerAngles", 1); m.set_euler = w.method(tr_class, "set_eulerAngles", 1);
+        // 5c2 (optional): what the ring/box frame hooks need.
+        m.get_local_position = tr_class ? a.class_get_method_from_name(tr_class, "get_localPosition", 0) : NULL;
+        m.get_local_rotation = tr_class ? a.class_get_method_from_name(tr_class, "get_localRotation", 0) : NULL;
+        m.get_local_scale = tr_class ? a.class_get_method_from_name(tr_class, "get_localScale", 0) : NULL;
+        m.component_transform = tr_class ? a.class_get_method_from_name(tr_class, "get_transform", 0) : NULL;   // Component.get_transform
+        w.ring_class = palette_class(a, c, "", "TrackLaneRing"); w.box_class = palette_class(a, c, "", "ParametricBoxController");
     }
     char line[kEnvMaxPath + 160];
     if (w.failed) { snprintf(line, sizeof(line), "[CHROMA ENV] method %s not found; environment unchanged", w.what); log(line); return false; }
@@ -326,13 +336,90 @@ size_t chroma_env_dump(const ChromaEnvHost& host, const char* folder) {
 }
 namespace {
 static ChromaRegex g_entry_regex, g_background_regex;
+static void* component_at(void* array, uintptr_t i) { return *(void**)((char*)array + 0x20 + i * 8); }
 struct ApplyStats { unsigned entries, applied, not_found, objects, active, scale, position, rotation, skipped, background,
-                    copies, copied, lights, refused, refusal_lines; bool mirror; };
+                    copies, copied, lights, refused, refusal_lines, rings, boxes, parts_full; bool mirror; };
+// -- 5c2 rings and boxes --
+// Compiled code of a one-argument method, its MethodInfo name checked (methodPointer 0x0, name 0x18, metadata v31).
+static bool compiled(const Api& a, void* klass, const char* name, void*& code, const void*& info) {
+    info = klass ? a.class_get_method_from_name(klass, name, 1) : NULL;
+    if (!info) return false;
+    const char* actual = *(const char* const*)((const char*)info + 0x18);
+    code = *(void* const*)info;
+    return code && actual && !strcmp(actual, name);
+}
+// Rings and boxes become movable only when every class, field and method the frame hooks use checks out.
+static bool arm_offsets(Walk& w, ChromaEnvOffsets* o) {
+    const Api& a = w.a; const Methods& m = w.m;
+    if (!o || !w.ring_class || !w.box_class || !w.mono_type || !m.components || !m.get_local_position || !m.get_local_rotation ||
+        !m.get_local_scale || !m.component_transform) return false;
+    static const struct { const char* name; size_t offset; } ring_fields[] = {
+        {"_prevRotZ", 0x20}, {"_rotZ", 0x24}, {"_prevPosZ", 0x30}, {"_posZ", 0x34}, {"_positionOffset", 0x40}, {"_transform", 0x50}};
+    for (size_t i = 0; i < sizeof(ring_fields) / sizeof(ring_fields[0]); ++i) if (!field(a, w.ring_class, ring_fields[i].name, ring_fields[i].offset)) return false;
+    if (!field(a, w.box_class, "_transform", 0x68)) return false;
+    void* object_class = palette_class(a, w.c, "UnityEngine", "Object");
+    if (!object_class || !field(a, object_class, "m_CachedPtr", 0x10)) return false;
+    if (!o->calls) {
+        void* tr_class = palette_class(a, w.c, "UnityEngine", "Transform");
+        o->calls = compiled(a, tr_class, "set_localRotation", o->set_rotation, o->set_rotation_mi) &&
+                   compiled(a, tr_class, "set_localPosition", o->set_position, o->set_position_mi) &&
+                   compiled(a, tr_class, "set_localScale", o->set_scale, o->set_scale_mi);
+    }
+    return o->calls;
+}
+template <class T> static T& at(void* object, size_t offset) { return *(T*)((char*)object + offset); }
+// Chroma after TransformData.Apply: the first TrackLaneRing and the first ParametricBoxController
+// of the object's subtree keep the new placement (TrackLaneRingOffset.SetTransform,
+// ParametricBoxControllerTransformOverride.SetTransform). Known deviation: inactive parts count too.
+static void place_parts(Walk& w, void* object, uint8_t fields, ApplyStats& s) {
+    const Api& a = w.a; const Methods& m = w.m; ChromaEnvOffsets& o = *w.offsets;
+    const bool position = (fields & (kEnvPosition | kEnvLocalPosition)) != 0, rotation = (fields & (kEnvRotation | kEnvLocalRotation)) != 0;
+    const bool scale = (fields & kEnvScale) != 0;
+    if (!position && !rotation && !scale) return;
+    void* list = w.behaviours(object, true);
+    if (w.failed || !list) return;
+    void *ring = NULL, *box = NULL;
+    for (uintptr_t i = 0, n = a.array_length(list); i < n && (!ring || !box); ++i) {
+        void* part = component_at(list, i); void* klass = part ? a.object_get_class(part) : NULL;
+        if (!ring && klass == w.ring_class) ring = part;
+        if (!box && klass == w.box_class) box = part;
+    }
+    if (ring && (position || rotation)) {
+        void* tr = at<void*>(ring, 0x50);
+        if (!tr) tr = w.call(m.component_transform, ring, NULL, "Component.get_transform");
+        if (!tr || w.failed) return;
+        if (position) {   // the game's posZ includes the offset's z: start where the object now is
+            EnvVec v; if (!w.value(w.call(m.get_local_position, tr, NULL, "Transform.get_localPosition"), v)) return;
+            at<EnvVec>(ring, 0x40) = v; at<float>(ring, 0x30) = v.z; at<float>(ring, 0x34) = v.z;
+        }
+        if (rotation) {
+            EnvQuat q; if (!w.value(w.call(m.get_local_rotation, tr, NULL, "Transform.get_localRotation"), q)) return;
+            EnvOffset* slot = env_offset_slot(o.rings, o.ring_count, o.full, (uintptr_t)ring);
+            if (!slot) ++s.parts_full;
+            else { slot->transform = (uintptr_t)tr; slot->native = at<uintptr_t>(ring, 0x10); slot->rotation = q; at<float>(ring, 0x24) = 0.0f; }
+        }
+        ++s.rings;
+    }
+    if (box && (position || scale)) {
+        void* tr = at<void*>(box, 0x68);
+        if (!tr) tr = w.call(m.component_transform, box, NULL, "Component.get_transform");
+        if (!tr || w.failed) return;
+        EnvVec p = {0, 0, 0}, k = {0, 0, 0};
+        if (position && !w.value(w.call(m.get_local_position, tr, NULL, "Transform.get_localPosition"), p)) return;
+        if (scale && !w.value(w.call(m.get_local_scale, tr, NULL, "Transform.get_localScale"), k)) return;
+        EnvOffset* slot = env_offset_slot(o.boxes, o.box_count, o.full, (uintptr_t)box);
+        if (!slot) { ++s.parts_full; return; }
+        slot->transform = (uintptr_t)tr; slot->native = at<uintptr_t>(box, 0x10);
+        if (position) { slot->position = p; slot->has |= kBoxPosition; }
+        if (scale) { slot->scale = k; slot->has |= kBoxScale; }
+        ++s.boxes;
+    }
+}
 // One entry on one object; returns false when a managed call threw.
 static bool apply_one(Walk& w, const ChromaEnvEntry& e, const ChromaEnvLines::Ref& ref, ApplyStats& s) {
     const Methods& m = w.m;
     if (!ref.object || !ref.transform) return true;   // a "#" note line of the dump
-    const uint8_t fields = chroma_env_allowed(e.fields, ref.flags);
+    const uint8_t fields = w.offsets ? e.fields : chroma_env_allowed(e.fields, ref.flags);   // 5c2 hooks: rings and boxes move too
     if (fields != e.fields) ++s.skipped;
     if (fields & kEnvHasActive) {
         bool value = (fields & kEnvActive) != 0; void* args[1] = {&value};
@@ -348,6 +435,7 @@ static bool apply_one(Walk& w, const ChromaEnvEntry& e, const ChromaEnvLines::Re
     if (fields & kEnvLocalRotation) { ORB_ENV_VALUE(e.local_rotation, true); w.call(m.set_local_euler, ref.transform, args, "Transform.set_localEulerAngles"); ++s.rotation; }
     else if (fields & kEnvRotation) { ORB_ENV_VALUE(e.rotation, true); w.call(m.set_euler, ref.transform, args, "Transform.set_eulerAngles"); ++s.rotation; }
     #undef ORB_ENV_VALUE
+    if (w.offsets && !w.failed) place_parts(w, ref.object, fields, s);
     return !w.failed;
 }
 // -- 5b copies --
@@ -358,7 +446,6 @@ static void refuse_copy(Walk& w, ApplyStats& s, const char* id, const char* why)
     char line[kEnvMaxPath + 160]; snprintf(line, sizeof(line), "[CHROMA ENV] duplicate refused (%s): %.*s", why, (int)chroma_env_id_length(id), id);
     w.log(line);
 }
-static void* component_at(void* array, uintptr_t i) { return *(void**)((char*)array + 0x20 + i * 8); }
 // Object.Destroy on a half-made copy, even after a managed call threw (the failure stays recorded).
 static void discard(Walk& w, void* clone) {
     if (!clone || !w.m.destroy) return;
@@ -454,6 +541,8 @@ bool chroma_env_apply(const ChromaEnvHost& host, const ChromaChart& chart, bool 
     Walk w(*host.api, *host.classes, host.log); Collected got;
     if (!collect(w, got, true)) return false;
     ApplyStats s; memset(&s, 0, sizeof(s)); s.mirror = left_handed;
+    w.offsets = arm_offsets(w, host.offsets) ? host.offsets : NULL;
+    if (host.offsets && !w.offsets) host.log("[CHROMA ENV] ring/box classes or Transform setters differ; ring and box parts stay where the game puts them");
     char line[kEnvMaxPath + 160];
     // GradientBackground: off for every Chroma level (Chroma EnvironmentEnhancementManager.DelayedStart).
     if (!g_background_regex.size) chroma_regex_compile(kEnvGradientBackground, strlen(kEnvGradientBackground), g_background_regex);
@@ -507,9 +596,10 @@ bool chroma_env_apply(const ChromaEnvHost& host, const ChromaChart& chart, bool 
         host.log(line); return false;
     }
     snprintf(line, sizeof(line), "[CHROMA ENV] %s: %u of %u entries applied to %u objects (active %u, scale %u, position %u, rotation %u%s); "
-             "found nothing %u; ring/box parts skipped %u; GradientBackground off %u; duplicated %u copies of %u objects (lights registered %u), "
-             "duplicate refused %u", got.scenes, s.applied, chart.env_count, s.objects, s.active, s.scale, s.position, s.rotation,
-             s.mirror ? ", left-handed mirror" : "", s.not_found, s.skipped, s.background, s.copies, s.copied, s.lights, s.refused);
+             "found nothing %u; ring/box parts skipped %u; rings placed %u, boxes placed %u (table full %u); GradientBackground off %u; "
+             "duplicated %u copies of %u objects (lights registered %u), duplicate refused %u", got.scenes, s.applied, chart.env_count, s.objects,
+             s.active, s.scale, s.position, s.rotation, s.mirror ? ", left-handed mirror" : "", s.not_found, s.skipped, s.rings, s.boxes,
+             s.parts_full, s.background, s.copies, s.copied, s.lights, s.refused);
     host.log(line);
     return true;
 }

@@ -1,6 +1,7 @@
 // Stage 5.0 environment-dump helpers under ASAN/UBSan.
 #include "additive_chroma_env.h"
 #include <assert.h>
+#include <math.h>
 using namespace BsdAdditive;
 int main() {
     // Chroma's scene rule.
@@ -75,6 +76,42 @@ int main() {
     chroma_env_mirror(v, false); assert(v[0] == 1.5f && v[1] == -2.0f && v[2] == 3.0f);   // twice = unchanged
     float r[3] = {10.0f, 20.0f, -30.0f};
     chroma_env_mirror(r, true); assert(r[0] == 10.0f && r[1] == -20.0f && r[2] == 30.0f);
+    // 5c2: own sin/cos against libm over the whole reduced range and far outside it.
+    double worst = 0;
+    for (int i = -200000; i <= 200000; ++i) {
+        const float x = (float)i * 0.001f; float s, c; env_sincos(x, s, c);
+        const double ds = fabs((double)s - sin((double)x)), dc = fabs((double)c - cos((double)x));
+        if (ds > worst) worst = ds;
+        if (dc > worst) worst = dc;
+    }
+    assert(worst < 2e-6);
+    { float s, c; env_sincos(NAN, s, c); assert(s == 0.0f && c == 1.0f); env_sincos(1e9f, s, c); assert(s == 0.0f && c == 1.0f); }
+    // Ring pose: without a rotation offset it is exactly the game's LateUpdateRing
+    // (euler (0,0,lerp rotZ), position (off.x, off.y, lerp posZ)).
+    const EnvQuat identity = {0, 0, 0, 1};
+    const EnvVec off = {1.0f, 2.0f, 30.0f};
+    RingPose p = chroma_ring_pose(identity, off, 10.0f, 50.0f, 34.0f, 38.0f, 0.5f);
+    const EnvQuat z30 = env_quat_z(30.0f);
+    assert(fabs(p.rotation.z - z30.z) < 1e-6 && fabs(p.rotation.w - z30.w) < 1e-6 && p.rotation.x == 0 && p.rotation.y == 0);
+    assert(fabs(p.position.x - 1.0f) < 1e-6 && fabs(p.position.y - 2.0f) < 1e-6 && fabs(p.position.z - 36.0f) < 1e-5);
+    // 90 degrees about Y: the ring's axis (forward) points along +x; z offset along it = posZ - off.z.
+    const EnvQuat y90 = {0.0f, 0.70710678f, 0.0f, 0.70710678f};
+    p = chroma_ring_pose(y90, off, 0.0f, 0.0f, 35.0f, 35.0f, 1.0f);
+    assert(fabs(p.position.x - 6.0f) < 1e-5 && fabs(p.position.y - 2.0f) < 1e-5 && fabs(p.position.z - 30.0f) < 1e-5);
+    assert(fabs(p.rotation.y - y90.y) < 1e-6 && fabs(p.rotation.w - y90.w) < 1e-6);
+    const EnvVec fwd = {0, 0, 1}; EnvVec rv = env_quat_rotate(y90, fwd);
+    assert(fabs(rv.x - 1.0f) < 1e-6 && fabs(rv.y) < 1e-6 && fabs(rv.z) < 1e-6);
+    // Offset tables: sorted, overwrite on the same key, bounded, live check against transform and native object.
+    static ChromaEnvOffsets t; memset(&t, 0, sizeof(t));
+    EnvOffset* ra = env_offset_slot(t.rings, t.ring_count, t.full, 300); ra->transform = 7; ra->native = 8;
+    EnvOffset* rb = env_offset_slot(t.rings, t.ring_count, t.full, 100); rb->transform = 5; rb->native = 6;
+    assert(t.ring_count == 2 && t.rings[0].key == 100 && t.rings[1].key == 300 && t.rings[1].transform == 7);
+    assert(env_offset_slot(t.rings, t.ring_count, t.full, 300) == &t.rings[1] && t.ring_count == 2);
+    assert(env_offset_live(t.rings, t.ring_count, 300, 7, 8) == &t.rings[1] && !env_offset_live(t.rings, t.ring_count, 300, 7, 9));
+    assert(!env_offset_live(t.rings, t.ring_count, 200, 7, 8) && !env_offset_live(t.rings, 0, 300, 7, 8));
+    for (uintptr_t k = 1000; t.ring_count < kEnvMaxOffsets; ++k) assert(env_offset_slot(t.rings, t.ring_count, t.full, k));
+    assert(!env_offset_slot(t.rings, t.ring_count, t.full, 5) && t.full == 1 && env_offset_slot(t.rings, t.ring_count, t.full, 100));
+    for (uint16_t i = 1; i < t.ring_count; ++i) assert(t.rings[i - 1].key < t.rings[i].key);
     // Comma lists for the dump's classes column: bounded, unchanged when full.
     char list[16] = "";
     assert(chroma_env_list_add(list, sizeof(list), "Mirror") && !strcmp(list, "Mirror"));
