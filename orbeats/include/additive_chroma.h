@@ -2,7 +2,8 @@
 // laser parameters + light gradients, "BSDACHR3" = BSDACHR2 + a static
 // environment block per chart, "BSDACHR4" = BSDACHR3 + environment copies,
 // "BSDACHR5" = BSDACHR4 + TubeBloomPrePassLight/BloomFogEnvironment values,
-// "BSDACHR6" = BSDACHR5 + ILightWithId lightID/type and the light-key table):
+// "BSDACHR6" = BSDACHR5 + ILightWithId lightID/type and the light-key table,
+// "BSDACHR7" = BSDACHR6 + note flags (bombs, spawn effect) and V2 `_propID` groups):
 // explicit little-endian decode, no struct mapping,
 // whole-file validation before any chart is exposed. No SDK/game dependency so
 // the exact production decoder runs under host sanitizers.
@@ -26,8 +27,12 @@ static const uint8_t kChromaEaseFirst = 1, kChromaEaseLast = 31;
 enum ChromaFlag {
     kChromaColor = 1, kChromaDirection = 2, kChromaLock = 4, kChromaSpeed = 8, kChromaStep = 16, kChromaProp = 32,
     kChromaRotation = 64, kChromaReset = 128, kChromaCounterSpin = 256, kChromaName = 512, kChromaGradient = 1024,
-    kChromaFlagMask = 2047
+    kChromaFlagMask = 2047,
+    kChromaPropId = 2048, kChromaFlagMaskV7 = 4095   // v7: u16 n (1..kChromaMaxLights) + n group numbers after the lights
 };
+// v7 note record: a flags byte after `kind`; the colour follows only with kNoteColor. v1-v6 records read as kNoteColor.
+enum ChromaNoteFlag { kNoteColor = 1, kNoteSpawn = 2, kNoteSpawnOn = 4, kNoteFlagMask = 7 };
+static const uint8_t kChromaBombKind = 3, kChromaBombColorType = 255;
 
 struct ChromaEvent {
     uint32_t index; float time; int32_t value; float rgba[4]; uint32_t lights_at; uint16_t lights; uint8_t type;
@@ -35,6 +40,7 @@ struct ChromaEvent {
     float speed, step, prop, rotation, step_mult, prop_mult, speed_mult;  // unset values are 0; multipliers default to 1
     float gradient_from[4], gradient_to[4], gradient_seconds; uint8_t easing;   // kChromaGradient only; else 0
     uint8_t used;   // claimed by a live light event this level (stage 3b); the decoder leaves 0
+    uint32_t props_at; uint16_t props;   // v7 kChromaPropId: group numbers in ChromaChart::light_ids after the lights
 };
 // Stage 5a environment entry; vectors are Unity units/degrees (V2 positions already scaled).
 static const uint32_t kChromaMaxEnvEntries = 2048; static const uint16_t kChromaMaxEnvId = 512; static const uint8_t kChromaMaxEnvName = 63;
@@ -61,7 +67,9 @@ struct ChromaEnvEntry {
     float fog[4];    // BloomFogEnvironment attenuation, offset, startY (heightFogStartY), height (heightFogHeight)
     uint16_t light_key; uint8_t light_type;   // ILightWithId lightID / type (kEnvLightKey / kEnvLightType)
 };
-struct ChromaNote  { float time; float rgba[4]; uint8_t x, y, color_type, kind; uint8_t used; };   // used: claimed by a live spawn this level
+// used: claimed by a live spawn this level. Bombs: colour type kChromaBombColorType, kind kChromaBombKind (v7).
+struct ChromaNote  { float time; float rgba[4]; uint8_t x, y, color_type, kind; uint8_t used; uint8_t flags; };
+inline bool chroma_note_has_color(const ChromaNote& n) { return (n.flags & kNoteColor) != 0; }
 struct ChromaWall  { float time, duration; float rgba[4]; int8_t x, y; uint8_t w, h; uint8_t used; };   // x/y signed: decorative walls sit outside the lanes (x = -1, 4)
 struct ChromaChart {
     ChromaEvent* events; ChromaNote* notes; ChromaWall* walls; uint16_t* light_ids; char* names;
@@ -156,7 +164,7 @@ inline bool chroma_walk_chart(ChromaReader& r, ChromaChart* fill, uint32_t count
     for (uint32_t i = 0; i < events; ++i) {
         ChromaEvent e; memset(&e, 0, sizeof(e)); e.type = r.u8(); e.index = r.u32(); e.time = r.real(0.0f, kChromaMaxTime); e.value = (int32_t)r.u32();
         e.flags = version == 1 ? (uint16_t)kChromaColor : r.u16();
-        if (e.flags & ~kChromaFlagMask) return false;
+        if (e.flags & ~(version >= 7 ? kChromaFlagMaskV7 : kChromaFlagMask)) return false;
         if (version == 1 || (e.flags & kChromaColor)) r.color(e.rgba);
         else for (int k = 0; k < 4; ++k) if (r.real() != 0.0f) r.ok = false;   // no colour: zeros
         e.step_mult = e.prop_mult = e.speed_mult = 1.0f;
@@ -192,13 +200,26 @@ inline bool chroma_walk_chart(ChromaReader& r, ChromaChart* fill, uint32_t count
             if (fill) fill->light_ids[light_total + k] = id;
         }
         light_total += e.lights;
+        if (e.flags & kChromaPropId) {
+            e.props = r.u16(); e.props_at = light_total;
+            if (!r.ok || !e.props || e.props > kChromaMaxLights) return false;
+            for (uint16_t k = 0; k < e.props; ++k) {
+                uint16_t id = r.u16(); if (!r.ok) return false;
+                if (fill) fill->light_ids[light_total + k] = id;
+            }
+            light_total += e.props;
+        }
         if (fill) fill->events[i] = e;
     }
     uint32_t notes = r.u32(); if (!r.ok || notes > kChromaMaxItems) return false;
     last_time = 0;
     for (uint32_t i = 0; i < notes; ++i) {
-        ChromaNote v; v.used = 0; v.time = r.real(0.0f, kChromaMaxTime); v.x = r.u8(); v.y = r.u8(); v.color_type = r.u8(); v.kind = r.u8(); r.color(v.rgba);
-        if (!r.ok || v.color_type > 1 || v.kind > 2 || v.time < last_time) return false;
+        ChromaNote v; memset(&v, 0, sizeof(v)); v.time = r.real(0.0f, kChromaMaxTime); v.x = r.u8(); v.y = r.u8(); v.color_type = r.u8(); v.kind = r.u8();
+        v.flags = version >= 7 ? r.u8() : (uint8_t)kNoteColor;
+        if (!r.ok || (v.flags & ~kNoteFlagMask) || !(v.flags & (kNoteColor | kNoteSpawn)) || ((v.flags & kNoteSpawnOn) && !(v.flags & kNoteSpawn))) return false;
+        if (v.flags & kNoteColor) r.color(v.rgba);
+        const bool bomb = version >= 7 && v.kind == kChromaBombKind && v.color_type == kChromaBombColorType;
+        if (!r.ok || (!bomb && (v.color_type > 1 || v.kind > 2)) || v.time < last_time) return false;
         last_time = v.time; if (fill) fill->notes[i] = v;
     }
     uint32_t walls = r.u32(); if (!r.ok || walls > kChromaMaxItems) return false;
@@ -224,7 +245,7 @@ inline ChromaDecode chroma_decode(const unsigned char* bytes, size_t size, const
                                   ChromaChart& out, void* (*allocate)(size_t), void (*release)(void*)) {
     memset(&out, 0, sizeof(out));
     if (!bytes || !level_id || !allocate || !release || size < 20 || size > kChromaMaxBytes || memcmp(bytes, "BSDACHR", 7) ||
-        bytes[7] < '1' || bytes[7] > '6') return ChromaInvalid;
+        bytes[7] < '1' || bytes[7] > '7') return ChromaInvalid;
     const int version = bytes[7] - '0';
     ChromaReader r = {bytes + 8, size - 8, true};
     uint32_t length = r.u32(); uint64_t digest = r.u64();

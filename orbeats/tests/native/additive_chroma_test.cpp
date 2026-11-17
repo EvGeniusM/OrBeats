@@ -1,6 +1,7 @@
 // Production Chroma sidecar decoder under ASAN/UBSan. No game, no console.
 // With argv[1] it also checks the reference file written by the Python encoder.
 #include "additive_chroma.h"
+#include "additive_chroma_bombs.h"
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
@@ -426,7 +427,7 @@ static void v6() {
     assert(decode(seal(env_chart("BigMirrorEnvironment", 2, lights), '6'), z) == ChromaInvalid);   // table byte missing
     assert(decode(seal(six_chart(keyed), '5'), z) == ChromaInvalid);                       // a v5 reader refuses bits 64/128
     Bytes cut = six_chart(keyed); cut.pop_back(); assert(decode(seal(cut, '6'), z) == ChromaInvalid);
-    Bytes seven = file; seven[7] = '7'; assert(decode(seven, z) == ChromaInvalid);
+    Bytes eight = file; eight[7] = '8'; assert(decode(eight, z) == ChromaInvalid);
     for (int k = 0; k < 8; ++k) { calls = 0; fail_at = k; assert(decode(file, z) == ChromaInvalid && zeroed(z) && live == 0); }
     fail_at = -1;
 }
@@ -463,14 +464,108 @@ static void reference_v4(const char* path) {
     assert(t.method == kEnvExact && t.fields == (kEnvDuplicate | kEnvScale | kEnvPosition) && t.duplicate == 2 && t.scale[1] == 1 && fabsf(t.position[1] - 6.0f) < 1e-5f);
     chroma_free(c, released);
 }
+// ── v7 (level 9): bombs, spawn effect, V2 _propID ────────────────────────────
+static void note7(Bytes& b, float time, unsigned x, unsigned y, unsigned type, unsigned kind, unsigned flags, float r) {
+    real(b, time); u8(b, x); u8(b, y); u8(b, type); u8(b, kind); u8(b, flags); if (flags & 1) color(b, r, 0, 0, 1);
+}
+// One chart: a propID event [2, 0] and a plain type-1 event; notes `body`; no walls, empty environment, no table.
+static Bytes seven_chart(void (*body)(Bytes&), unsigned prop_flags = kChromaColor | kChromaPropId) {
+    Bytes p; header(p, 1); u8(p, 0); u8(p, 3); u32(p, 2);
+    E2 a = e2(1, 1, 0.5f, 1, prop_flags); E2 b = e2(1, 2, 1.0f, 0, kChromaColor);
+    Bytes ev; event2(ev, a); p.insert(p.end(), ev.begin(), ev.end());
+    if (prop_flags & kChromaPropId) { u16(p, 2); u16(p, 2); u16(p, 0); }
+    event2(p, b);
+    Bytes notes; if (body) body(notes); p.insert(p.end(), notes.begin(), notes.end());
+    u32(p, 0); u8(p, 0); u32(p, 0); u8(p, 0);
+    return p;
+}
+static void bombs(Bytes& p) {
+    u32(p, 4);
+    note7(p, 1.0f, 1, 0, 0, 0, 1, 0.1f);          // a red note ...
+    note7(p, 1.0f, 1, 0, 255, 3, 1, 0.9f);        // ... and a bomb on the same cell at the same time
+    note7(p, 1.5f, 2, 1, 255, 3, 2 | 4, 0);       // bomb: spawn effect on, no colour
+    note7(p, 2.0f, 0, 2, 1, 0, 1 | 2, 0.3f);      // note: colour and spawn effect off
+}
+static void junk_bits(Bytes& p) { u32(p, 1); note7(p, 1.0f, 1, 0, 0, 0, 8 | 1, 0.1f); }
+static void lonely_value(Bytes& p) { u32(p, 1); note7(p, 1.0f, 1, 0, 0, 0, 4, 0); }
+static void bare_note(Bytes& p) { u32(p, 1); note7(p, 1.0f, 1, 0, 0, 0, 0, 0); }
+static void bomb_colour_on_note(Bytes& p) { u32(p, 1); note7(p, 1.0f, 1, 0, 255, 0, 1, 0.1f); }
+static void note_colour_on_bomb(Bytes& p) { u32(p, 1); note7(p, 1.0f, 1, 0, 0, 3, 1, 0.1f); }
+static void no_notes(Bytes& p) { u32(p, 0); }
+static void v7() {
+    ChromaChart c; Bytes file = seal(seven_chart(bombs), '7');
+    assert(decode(file, c) == ChromaLoaded && c.note_count == 4 && c.event_count == 2);
+    assert(c.notes[0].flags == 1 && c.notes[1].color_type == 255 && c.notes[1].kind == 3 && c.notes[1].rgba[0] == 0.9f);
+    assert(c.notes[2].flags == 6 && c.notes[2].rgba[0] == 0 && c.notes[2].rgba[3] == 0 && c.notes[3].flags == 3);
+    // The bomb claim leaves the note on its cell alone (and vice versa).
+    ChromaNote* bomb = chroma_claim_note(c, 1.0f, 1, 0, 255, 3); assert(bomb == &c.notes[1]);
+    ChromaNote* note = chroma_claim_note(c, 1.0f, 1, 0, 0, 0); assert(note == &c.notes[0] && c.notes[0].used);
+    assert(chroma_find_note(c, 1.5f, 2, 1, 255, 3) == &c.notes[2] && !chroma_find_note(c, 1.5f, 2, 1, 0, 0));
+    assert(chroma_note_has_color(c.notes[1]) && !chroma_note_has_color(c.notes[2]));
+    const ChromaEvent* e = chroma_find_event(c, 1, 1);
+    assert(e && (e->flags & kChromaPropId) && e->props == 2 && c.light_ids[e->props_at] == 2 && c.light_ids[e->props_at + 1] == 0 && !e->lights);
+    assert(c.light_id_count == 2 && !chroma_find_event(c, 1, 2)->props);
+    chroma_free(c, released); assert(live == 0);
+    ChromaChart z;
+    assert(decode(seal(seven_chart(junk_bits), '7'), z) == ChromaInvalid && zeroed(z));
+    assert(decode(seal(seven_chart(lonely_value), '7'), z) == ChromaInvalid);
+    assert(decode(seal(seven_chart(bare_note), '7'), z) == ChromaInvalid);
+    assert(decode(seal(seven_chart(bomb_colour_on_note), '7'), z) == ChromaInvalid);
+    assert(decode(seal(seven_chart(note_colour_on_bomb), '7'), z) == ChromaInvalid);
+    assert(decode(seal(seven_chart(no_notes), '6'), z) == ChromaInvalid);                 // a v6 reader refuses the propID flag
+    Bytes cut = seven_chart(bombs); cut.pop_back(); assert(decode(seal(cut, '7'), z) == ChromaInvalid);
+    Bytes empty = seven_chart(no_notes); assert(decode(seal(empty, '7'), c) == ChromaLoaded); chroma_free(c, released);
+    // An empty propID list is refused.
+    { Bytes p; header(p, 1); u8(p, 0); u8(p, 3); u32(p, 1); event2(p, e2(1, 1, 0.5f, 1, kChromaPropId)); u16(p, 0); u32(p, 0); u32(p, 0); u8(p, 0); u32(p, 0); u8(p, 0);
+      assert(decode(seal(p, '7'), z) == ChromaInvalid); }
+    // v6 notes keep the colour flag implicitly.
+    { ChromaChart g; assert(decode(seal(good()), g) == ChromaLoaded && g.notes[0].flags == 1 && chroma_note_has_color(g.notes[0])); chroma_free(g, released); }
+    for (int k = 0; k < 8; ++k) { calls = 0; fail_at = k; assert(decode(file, z) == ChromaInvalid && zeroed(z) && live == 0); }
+    fail_at = -1;
+}
+// The level-9 reference written by tests/chroma_reference.py::reference_sidecar_v7.
+static void reference_v7(const char* path) {
+    FILE* fp = fopen(path, "rb"); assert(fp); Bytes file(1 << 16); size_t n = fread(file.data(), 1, file.size(), fp); fclose(fp); assert(n && n < file.size()); file.resize(n);
+    ChromaChart c; assert(decode(file, c, 0, 4) == ChromaLoaded && c.note_count == 3 && c.event_count == 2);
+    assert(c.notes[0].time == 0.5f && c.notes[0].color_type == 1 && c.notes[0].kind == 0 && c.notes[0].flags == 3 && c.notes[0].rgba[2] == 1);
+    assert(c.notes[1].time == 1.0f && c.notes[1].color_type == 255 && c.notes[1].kind == 3 && c.notes[1].flags == 1 && c.notes[1].rgba[0] == 1);
+    assert(c.notes[2].time == 1.5f && c.notes[2].x == 1 && c.notes[2].kind == 3 && c.notes[2].flags == 6);
+    const ChromaEvent* e = chroma_find_event(c, 1, 1); assert(e && e->props == 2 && c.light_ids[e->props_at] == 2 && c.light_ids[e->props_at + 1] == 0);
+    assert(chroma_find_event(c, 1, 2) && !chroma_find_event(c, 1, 2)->props);
+    chroma_free(c, released);
+}
+// ── level 9: which bombs carry a map colour (pools reuse bombs, also across levels) ──
+static void bombs_set() {
+    static BombSet s; memset(&s, 0, sizeof(s));
+    ChromaNote red; memset(&red, 0, sizeof(red)); red.flags = kNoteColor; red.rgba[0] = 1; red.rgba[3] = 1;
+    ChromaNote spawn_only; memset(&spawn_only, 0, sizeof(spawn_only)); spawn_only.flags = kNoteSpawn | kNoteSpawnOn;
+    const uintptr_t a = 0x1000, b = 0x2000;
+    assert(chroma_bomb_action(s, a, NULL, true) == kBombKeep);              // never painted: the game's colour stays
+    assert(chroma_bomb_action(s, a, &spawn_only, true) == kBombKeep);
+    BombAction act = chroma_bomb_action(s, a, &red, false); assert(act == kBombPaint); chroma_bomb_done(s, a, act);
+    act = chroma_bomb_action(s, a, &red, false); assert(act == kBombPaint); chroma_bomb_done(s, a, act); assert(s.count == 1);   // repainted, kept once
+    // The pooled bomb comes back without a colour (same map or the next one): the original returns.
+    act = chroma_bomb_action(s, a, NULL, true); assert(act == kBombRestore); chroma_bomb_done(s, a, act); assert(s.count == 0);
+    assert(chroma_bomb_action(s, a, NULL, true) == kBombKeep);
+    // Painted, original not captured yet: nothing to restore with; the bomb stays marked.
+    act = chroma_bomb_action(s, b, &red, false); chroma_bomb_done(s, b, act);
+    act = chroma_bomb_action(s, b, &spawn_only, false); assert(act == kBombSkipOriginal); chroma_bomb_done(s, b, act); assert(bomb_find(s, b) >= 0);
+    // Full set: a new bomb is not painted (it could never get its colour back); a marked one still is.
+    memset(&s, 0, sizeof(s));
+    for (int i = 0; i < kBombSlots; ++i) { act = chroma_bomb_action(s, 0x10000 + (uintptr_t)i, &red, true); assert(act == kBombPaint); chroma_bomb_done(s, 0x10000 + (uintptr_t)i, act); }
+    act = chroma_bomb_action(s, a, &red, true); assert(act == kBombSkipFull); chroma_bomb_done(s, a, act); assert(s.full == 1 && s.count == kBombSlots);
+    assert(chroma_bomb_action(s, 0x10005, &red, true) == kBombPaint);
+    act = chroma_bomb_action(s, 0x10005, NULL, true); chroma_bomb_done(s, 0x10005, act); assert(s.count == kBombSlots - 1 && bomb_find(s, 0x10005) < 0);
+}
 int main(int argc, char** argv) {
-    accepts(); refuses(); v2(); v3(); v4(); v5(); v6(); assert(live == 0);
+    accepts(); refuses(); v2(); v3(); v4(); v5(); v6(); v7(); bombs_set(); assert(live == 0);
     if (argc > 1) reference(argv[1]);
     if (argc > 2) reference_v2(argv[2]);
     if (argc > 3) reference_v3(argv[3]);
     if (argc > 4) reference_v4(argv[4]);
     if (argc > 5) reference_v5(argv[5]);
     if (argc > 6) reference_v6(argv[6]);
+    if (argc > 7) reference_v7(argv[7]);
     puts("chroma sidecar decoder ok");
     return 0;
 }

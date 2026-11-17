@@ -33,6 +33,10 @@
 #include "additive_chroma_effects.h"
 #include "additive_chroma_env.h"
 #include "additive_chroma_lights.h"
+#include "additive_chroma_bombs.h"
+#include "additive_song_packs.h"
+#include "additive_probe_level.h"
+#include "additive_palette.h"
 
 namespace BsdAdditive {
 namespace {
@@ -72,6 +76,15 @@ static const CodeSpec kInterpolate = {0x2811650, 0x9f0, UINT64_C(0x96bbdcd27d0c4
 // LateUpdateRing and never ran). Prologue 17 B without RIP-relative operands: the SDK stub is used.
 static const CodeSpec kRingsLate = {0x1c9f040, 0x152, UINT64_C(0xfa0f92a765bfa0bb)};
 static const CodeSpec kBoxRefresh = {0x19987d0, 0x430, UINT64_C(0xc7bf9d6982ecb3a9)};  // ParametricBoxController.Refresh
+// Stage 5d (level 9): bomb colours (Chroma BombColorizer). Patched: BombNoteController.Init (prologue 20 B without RIP
+// operands, SDK stub). Called directly, never patched: thin icall wrappers that allocate nothing (their MethodInfo
+// argument is unused) -- Component.GetComponentInChildren(Type,bool), MaterialPropertyBlock.SetColor(int,Color),
+// MaterialPropertyBlockController.ApplyChanges; Shader.PropertyToID once per process on the level load.
+static const CodeSpec kBombInit = {0x1b632b0, 0x60, UINT64_C(0x2911f05755c0540e)};
+static const CodeSpec kInChildren = {0x2e5d8c0, 0xa0, UINT64_C(0x6614e6b4bef63559)};
+static const CodeSpec kBlockColor = {0x2e11cd0, 0x90, UINT64_C(0xbac4b6b206acc988)};
+static const CodeSpec kApplyBlock = {0x19ac010, 0xa0, UINT64_C(0x34cc8beb2dd11af4)};
+static const CodeSpec kPropertyId = {0x2e11c80, 0x50, UINT64_C(0x07b616d43aa9dbeb)};
 static const char kEnvDumpFlag[] = "/data/GoldHEN/AFR/CUSA12878/additive/chroma-env-dump";
 static const char kEnvDumpFolder[] = "/data/GoldHEN/AFR/CUSA12878/additive/env-dump/";
 static const int kEnvApplyFrame = 2;   // Chroma: end of the first frame after the spawn controller started
@@ -126,6 +139,24 @@ struct LightStats { unsigned events, selected, outside, global, mismatch, refuse
 static LightStats g_lstats;
 static void* g_claimed_event = NULL; static ChromaEvent* g_claimed_record = NULL;   // last light event and its record
 
+// Stage 5d: bombs.
+static Detour g_bomb_detour; static bool g_bomb_hooked = false;
+static const PaletteApis* g_classes = NULL;
+struct BombCalls {
+    void* (*in_children)(void*, void*, bool, const void*); void (*set_color)(void*, int32_t, Color, const void*);
+    void (*apply)(void*, const void*); int32_t (*property_id)(void*, const void*);
+    void* type;                                        // typeof(MaterialPropertyBlockController)
+    const void *shared_material, *material_color;      // Renderer.get_sharedMaterial, Material.GetColorImpl (runtime_invoke)
+    int32_t simple_id, color_id; bool ready, failed;
+};
+static BombCalls g_bomb;
+static BombSet g_bombs;                          // bombs painted with a map colour (process-wide: pools reuse them)
+static bool g_bomb_level = false;                // this level's chart colours bombs
+static float g_bomb_original[4]; static bool g_bomb_original_known = false, g_bomb_original_failed = false;
+static void* g_bomb_sample = NULL;               // a painted bomb's MaterialPropertyBlockController: its material gives the original
+struct BombStats { unsigned painted, restored, no_block, full, unknown; };
+static BombStats g_bstats;
+static void *g_mpbc_class = NULL, *g_bomb_controller_class = NULL;
 static void say(const char* text) { if (g_log) g_log(text); }
 static void chroma_release(void* block);   // sidecar memory, below
 static void broken(const char* what) {
@@ -232,8 +263,16 @@ static void report_lights() {
              g_level, l.keys, g_mark_count, l.marks_full, g_table.full, g_table.missing);
     say(line);
 }
+static void report_bombs() {
+    const BombStats& b = g_bstats;
+    if (!g_level[0] || !(b.painted | b.restored | b.no_block | b.full | b.unknown)) return;
+    char line[256];
+    snprintf(line, sizeof(line), "[CHROMA] level %s bombs: painted %u, original colour back %u; not applied: no property block %u, "
+             "bomb set full %u, original colour unknown %u", g_level, b.painted, b.restored, b.no_block, b.full, b.unknown);
+    say(line);
+}
 static void report_effects() {
-    report_lights();
+    report_lights(); report_bombs();
     const EffectStats& t = g_stats;
     if (!g_level[0] || !(t.ring | t.ring_filtered | t.ring_fallback | t.step | t.step_fallback | t.pair | t.pair_fallback | t.single | t.single_fallback |
                          t.gradient | t.gradient_off | t.gradient_fallback)) return;
@@ -249,10 +288,35 @@ static void first_use(int kind, const char* text) {
     g_stats.first[kind] = true;
     char line[224]; snprintf(line, sizeof(line), "[CHROMA] first %s", text); say(line);
 }
+// Once per process, on the load of the first level that colours bombs: the two shader property ids and the
+// type object the per-bomb lookup takes (managed allocation here, never in the Init hook).
+static void bomb_prepare() {
+    if (g_bomb.failed || g_bomb.ready || !g_classes) return;
+    g_bomb.failed = true;
+    void* shader = palette_class(*g_api, *g_classes, "UnityEngine", "Shader");
+    void* renderer = palette_class(*g_api, *g_classes, "UnityEngine", "Renderer");
+    void* material = palette_class(*g_api, *g_classes, "UnityEngine", "Material");
+    g_mpbc_class = palette_class(*g_api, *g_classes, "", "MaterialPropertyBlockController");
+    const void* to_id = shader ? g_api->class_get_method_from_name(shader, "PropertyToID", 1) : NULL;
+    g_bomb.shared_material = renderer ? g_api->class_get_method_from_name(renderer, "get_sharedMaterial", 0) : NULL;
+    g_bomb.material_color = material ? g_api->class_get_method_from_name(material, "GetColorImpl", 1) : NULL;
+    const void* type = g_mpbc_class ? g_classes->class_get_type(g_mpbc_class) : NULL;
+    g_bomb.type = type ? g_classes->type_get_object(type) : NULL;
+    // The resolved PropertyToID must be the fingerprinted body (no overload picked by mistake).
+    if (!to_id || *(void* const*)to_id != (void*)g_bomb.property_id || !g_bomb.shared_material || !g_bomb.material_color || !g_bomb.type ||
+        !field(*g_api, g_mpbc_class, "_renderers", 0x20) || !field(*g_api, g_mpbc_class, "_materialPropertyBlock", 0x28)) {
+        say("[CHROMA] bomb colours unavailable (Unity classes or methods differ); bombs keep the game's colour"); return;
+    }
+    void* simple = g_api->string_new("_SimpleColor"); void* plain = g_api->string_new("_Color");
+    if (!simple || !plain) { say("[CHROMA] bomb colours unavailable (string allocation)"); return; }
+    g_bomb.simple_id = g_bomb.property_id(simple, to_id); g_bomb.color_id = g_bomb.property_id(plain, to_id);
+    g_bomb.failed = false; g_bomb.ready = true;
+}
 static void start_level(void* setup) {
     if (g_env_hooked) g_env_frames = 0;   // every level: the dump runs on stock ones too
     report_effects(); memset(&g_stats, 0, sizeof(g_stats)); g_level[0] = 0;
     memset(&g_lstats, 0, sizeof(g_lstats)); g_group_count = 0; g_lights_level = false; g_level_clock = NULL; g_clock_pending = true;
+    memset(&g_bstats, 0, sizeof(g_bstats)); g_bomb_level = false; g_bomb_sample = NULL;
     g_keys_level = false; g_mark_count = 0;
     g_claimed_event = NULL; g_claimed_record = NULL;
     g_session.end(chroma_release); g_diag_events = 0; g_diag_lights = 0; reset_effect_state(); g_left_handed = false;
@@ -302,6 +366,10 @@ static void start_level(void* setup) {
             say("[CHROMA] lightID memory unavailable; lights colour whole groups for this run");
         }
     }
+    for (uint32_t i = 0; g_bomb_hooked && i < chart.note_count && !g_bomb_level; ++i)
+        g_bomb_level = chart.notes[i].kind == kChromaBombKind && chroma_note_has_color(chart.notes[i]);
+    if (g_bomb_level && !g_bomb.ready) bomb_prepare();
+    g_bomb_level = g_bomb_level && g_bomb.ready;
     g_lights_level = g_lights && chart.light_id_count && g_light_keys;
     g_keys_level = g_lights_level && chart.light_keys;
     if (g_keys_level) light_table_load(g_table, chart.table_count, chart.table);
@@ -398,7 +466,7 @@ private:
 };
 static OwnerCache g_visuals_cache, g_controller_cache, g_slider_cache, g_wall_cache;
 static void note_hook(void* self, void* controller, const void* method) {
-    const ChromaNote* record = NULL;
+    ChromaNote* record = NULL;
     if (g_session.active && g_session.chart.note_count && owner_has(g_controller_cache, controller, "_noteData", 0x78)) {
         void* data = peek<void*>(controller, 0x78);
         static const FieldSpec fields[] = {{"<time>k__BackingField", 0x10}, {"<colorType>k__BackingField", 0x30},
@@ -406,6 +474,7 @@ static void note_hook(void* self, void* controller, const void* method) {
         if (data && confirm(g_note_data_class, g_api->object_get_class(data), "NoteData", fields, 4))
             record = chroma_claim_note(g_session.chart, peek<float>(data, 0x10), peek<int32_t>(data, 0x40), peek<int32_t>(data, 0x44), peek<int32_t>(data, 0x30), 0);
     }
+    if (record && !chroma_note_has_color(*record)) record = NULL;   // v7: a spawn-effect record only
     // Both saber colours: whichever the game picks for this note is ours.
     SchemeOverride colour(record ? scheme_of(self, g_visuals_cache, 0x48) : NULL, kSaberColors, 2, record ? record->rgba : NULL);
     Detour_Stub(&g_detours[kNote], void (*)(void*, void*, const void*), self, controller, method);
@@ -428,6 +497,62 @@ static void wall_hook(void* self, void* data, const void* spawn, const void* met
                                   peek<int32_t>(data, 0x38), peek<int32_t>(data, 0x3c), peek<float>(data, 0x34));
     SchemeOverride colour(record ? scheme_of(self, g_wall_cache, 0x60) : NULL, kObstacleColor, 1, record ? record->rgba : NULL);
     Detour_Stub(&g_detours[kWall], void (*)(void*, void*, const void*, const void*), self, data, spawn, method);
+}
+// Stage 5d: the bomb's MaterialPropertyBlockController (Chroma: GetComponentInChildren on creation) and its block,
+// or NULL. The block is read from the field: its getter would create one (an allocation) when the game has none yet.
+static void* bomb_block(void* bomb, void*& controller) {
+    controller = g_bomb.in_children(bomb, g_bomb.type, true, NULL);
+    static const FieldSpec fields[] = {{"_renderers", 0x20}, {"_materialPropertyBlock", 0x28}};
+    if (!controller || !confirm(g_mpbc_class, g_api->object_get_class(controller), "MaterialPropertyBlockController", fields, 2)) return NULL;
+    return peek<void*>(controller, 0x28);
+}
+static void bomb_init_hook(void* self, void* data, const void* spawn, const void* method) {
+    Detour_Stub(&g_bomb_detour, void (*)(void*, void*, const void*, const void*), self, data, spawn, method);
+    if (g_broken || !g_bomb.ready || !self) return;
+    const ChromaNote* record = NULL;
+    if (g_bomb_level && g_session.active && data) {
+        static const FieldSpec fields[] = {{"<time>k__BackingField", 0x10}, {"<colorType>k__BackingField", 0x30},
+            {"<lineIndex>k__BackingField", 0x40}, {"<noteLineLayer>k__BackingField", 0x44}};
+        if (confirm(g_note_data_class, g_api->object_get_class(data), "NoteData", fields, 4) && peek<int32_t>(data, 0x30) == -1)   // ColorType.None
+            record = chroma_claim_note(g_session.chart, peek<float>(data, 0x10), peek<int32_t>(data, 0x40), peek<int32_t>(data, 0x44),
+                                       kChromaBombColorType, kChromaBombKind);
+    }
+    if (!record && !g_bombs.count) return;
+    static const FieldSpec bomb_fields[] = {{"_cuttableBySaber", 0x88}};
+    if (!confirm(g_bomb_controller_class, g_api->object_get_class(self), "BombNoteController", bomb_fields, 1)) return;
+    const BombAction action = chroma_bomb_action(g_bombs, (uintptr_t)self, record, g_bomb_original_known);
+    if (action == kBombKeep) return;
+    if (action == kBombSkipFull) ++g_bstats.full;
+    if (action == kBombSkipOriginal) ++g_bstats.unknown;
+    if (action == kBombSkipFull || action == kBombSkipOriginal) { chroma_bomb_done(g_bombs, (uintptr_t)self, action); return; }
+    void* controller = NULL; void* block = bomb_block(self, controller);
+    if (!block) { ++g_bstats.no_block; return; }
+    const float* c = action == kBombPaint ? record->rgba : g_bomb_original;
+    const Color color = {c[0], c[1], c[2], c[3]};
+    g_bomb.set_color(block, g_bomb.simple_id, color, NULL);
+    g_bomb.set_color(block, g_bomb.color_id, color, NULL);   // Chroma: "_Color" too, for custom bomb models
+    g_bomb.apply(controller, NULL);
+    chroma_bomb_done(g_bombs, (uintptr_t)self, action);
+    if (action == kBombPaint) { ++g_bstats.painted; if (!g_bomb_original_known && !g_bomb_sample) g_bomb_sample = controller; }
+    else ++g_bstats.restored;
+}
+// Next Update after the first painted bomb (main thread, once per process): the material's own _SimpleColor,
+// which the block now hides -- Chroma's BombColorizer.OriginalColor. Exceptions are caught.
+static void bomb_capture() {
+    void* controller = g_bomb_sample; g_bomb_sample = NULL; g_bomb_original_failed = true;
+    void* renderers = peek<void*>(controller, 0x20);
+    void* renderer = renderers && g_api->array_length(renderers) ? peek<void*>(renderers, 0x20) : NULL;
+    void* exc = NULL;
+    void* material = renderer ? g_api->runtime_invoke(g_bomb.shared_material, renderer, NULL, &exc) : NULL;
+    if (exc) material = NULL;
+    int32_t id = g_bomb.simple_id; void* args[1] = {&id}; exc = NULL;
+    void* boxed = material ? g_api->runtime_invoke(g_bomb.material_color, material, args, &exc) : NULL;
+    if (!boxed || exc) { say("[CHROMA] bomb original colour unreadable; painted bombs keep the map colour when reused"); return; }
+    memcpy(g_bomb_original, (char*)boxed + 0x10, sizeof(g_bomb_original));
+    for (int k = 0; k < 4; ++k) if (!(g_bomb_original[k] >= 0.0f && g_bomb_original[k] <= kChromaMaxColor)) { say("[CHROMA] bomb original colour out of range; not used"); return; }
+    g_bomb_original_known = true; g_bomb_original_failed = false;
+    char line[160]; snprintf(line, sizeof(line), "[CHROMA] bomb original colour %.3f %.3f %.3f %.3f", g_bomb_original[0], g_bomb_original[1], g_bomb_original[2], g_bomb_original[3]);
+    say(line);
 }
 
 
@@ -861,6 +986,7 @@ static void time_update_hook(void* self, const void* method) {
         if (g_clock_pending) { g_level_clock = self; g_clock_pending = false; }
         if (self == g_level_clock && clock_ok(self)) lights_tick(peek<float>(self, 0x84));
     }
+    if (g_bomb_sample && !g_bomb_original_known && !g_bomb_original_failed && !g_broken) bomb_capture();
     if (g_env_frames < 0) return;
     ++g_env_frames;
     // Only levels with a sidecar (session) change the scene; GradientBackground goes for every one, like Chroma.
@@ -1007,6 +1133,19 @@ bool chroma_install(const ChromaHost& host) {
             say(g_lights ? "[CHROMA] lightID armed: per-light colours for maps whose sidecar carries light indices; NOT hardware verification"
                          : "[CHROMA] lightID hooks failed and were restored; lights colour whole groups");
         } else say("[CHROMA] lightID fingerprints differ or no clock; lights colour whole groups");
+        // Stage 5d: bomb colours need the clock (the original colour is read on an Update) and every called body as in 2.04.
+        g_classes = host.classes;
+        if (g_env_hooked && host.classes && code_matches(host.base, kBombInit) && code_matches(host.base, kInChildren) &&
+            code_matches(host.base, kBlockColor) && code_matches(host.base, kApplyBlock) && code_matches(host.base, kPropertyId)) {
+            g_bomb.in_children = (void* (*)(void*, void*, bool, const void*))(host.base + kInChildren.rva);
+            g_bomb.set_color = (void (*)(void*, int32_t, Color, const void*))(host.base + kBlockColor.rva);
+            g_bomb.apply = (void (*)(void*, const void*))(host.base + kApplyBlock.rva);
+            g_bomb.property_id = (int32_t (*)(void*, const void*))(host.base + kPropertyId.rva);
+            Detour_Construct(&g_bomb_detour, DetourMode_x64);
+            g_bomb_hooked = Detour_DetourFunction(&g_bomb_detour, host.base + kBombInit.rva, (void*)bomb_init_hook) != NULL;
+            say(g_bomb_hooked ? "[CHROMA] bomb colours armed (BombNoteController.Init); NOT hardware verification"
+                              : "[CHROMA] bomb hook failed; bombs keep the game's colour");
+        } else say("[CHROMA] bomb fingerprints differ or no clock; bombs keep the game's colour");
     }
     g_installed = true;
     say(g_diagnostic ? "[CHROMA DIAG] diagnostic mode: logging light registration and events; colours unchanged"
@@ -1023,6 +1162,7 @@ void chroma_uninstall() {
     g_lights = g_lights_level = false; g_group_count = 0;
     if (g_env_hooked) { Detour_RestoreFunction(&g_env_detour); g_env_hooked = false; g_env_frames = -1; }
     if (g_parts_hooked) { Detour_RestoreFunction(&g_box_detour); Detour_RestoreFunction(&g_ring_detour); g_parts_hooked = false; g_env_host.offsets = NULL; }
+    if (g_bomb_hooked) { Detour_RestoreFunction(&g_bomb_detour); g_bomb_hooked = false; g_bomb_level = false; }
     // The page stays mapped: a game thread may still be inside a relocated entry.
 }
 } // namespace BsdAdditive
