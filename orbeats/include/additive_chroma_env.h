@@ -278,6 +278,33 @@ private:
     ChromaEnvLines& operator=(const ChromaEnvLines&);
 };
 
+// C2 (level 11): Chroma's Standard material (MaterialsManager) on the game's Custom/SimpleLit. Keywords:
+// the 8 of Chroma's Standard list the shader knows, then 16 options every matching PS4 variant has.
+static const char* const kChromaStandardKeywords[] = {
+    "DIFFUSE", "FOG", "HEIGHT_FOG", "REFLECTION_PROBE_BOX_PROJECTION", "SPECULAR", "_ACES_APPROACH_AFTER_EMISSIVE",
+    "_EMISSIONCOLORTYPE_FLAT", "MULTIPLY_REFLECTIONS", "_DIFFUSE_TEXTURE_SOURCE_TEXTURE", "_DISSOLVEALPHA_CLIP",
+    "_DISSOLVE_GRID_NONE", "_DISTORTION_TARGET_MPM", "_EMISSION_ALPHA_SOURCE_EMISSION_G", "_EMISSION_TEXTURE_SOURCE_TEXTURE",
+    "_MASKBLEND_MULTIPLY", "_METALLIC_TEXTURE_NONE", "_OCCLUSION_SOURCE_TEXTURE", "_PARALLAX_MASKING_NONE", "_PARALLAX_NONE",
+    "_PARALLAX_PROJECTION_PLANAR", "_PROBE_CALCULATION_FAST", "_SECONDARY_MASK_BLEND_MULTIPLY", "_SECONDARY_UVS_NONE",
+    "_SMOOTHNESS_TEXTURE_NONE"};
+static const int kChromaStandardKeywordCount = (int)(sizeof(kChromaStandardKeywords) / sizeof(kChromaStandardKeywords[0]));
+static const char kChromaStandardShader[] = "Custom/SimpleLit";
+// GameObject names of Chroma's primitives (GeometryFactory: <type><shader>), by ChromaEnvEntry::geometry_type.
+static const char* const kChromaGeometryNames[kChromaGeometryTypes] = {
+    "SphereStandard", "CapsuleStandard", "CylinderStandard", "CubeStandard", "PlaneStandard", "QuadStandard"};
+// One material per colour for the whole run (a colourless material is (0, 0, 0, 0), Chroma's default).
+struct ChromaMaterialCache {
+    struct Item { float rgba[4]; void* material; uint32_t handle; };
+    Item items[kChromaMaxMaterials]; int count;
+};
+// The item of this colour (all four floats equal), a new one (material NULL) or NULL when 64 are in use.
+inline ChromaMaterialCache::Item* chroma_material_find(ChromaMaterialCache& cache, const float rgba[4]) {
+    for (int i = 0; i < cache.count; ++i) if (!memcmp(cache.items[i].rgba, rgba, sizeof(cache.items[i].rgba))) return &cache.items[i];
+    if (cache.count >= kChromaMaxMaterials) return NULL;
+    ChromaMaterialCache::Item& item = cache.items[cache.count++];
+    memcpy(item.rgba, rgba, sizeof(item.rgba)); item.material = NULL; item.handle = 0;
+    return &item;
+}
 struct ChromaEnvHost {
     const Api* api;
     const PaletteApis* classes;   // filled by main.cpp; may still be empty, then nothing runs
@@ -290,6 +317,9 @@ struct ChromaEnvHost {
     const struct ChromaEnvLightHooks* lights;
     // C1 (level 10): objects of entries with tracks are bound here (needs `offsets` with anim_calls). NULL: none.
     ChromaAnimTargets* anim;
+    // C2 (level 11): the module base; overloaded methods (Material..ctor(Shader), SetFloat(string, float)) are
+    // accepted only when their code is the 2.04 one. 0: geometry is off.
+    uintptr_t base;
 };
 struct ChromaEnvLightHooks {
     void (*mark)(void* light);                                   // MarkForTableRegister: its next registration adds a key

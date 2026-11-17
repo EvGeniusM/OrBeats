@@ -1,3 +1,8 @@
+## 0.7.40-orb.20 — bundled plugin 0.8101, unreleased
+
+- The in-game toast preview shows the bundled plugin version 0.8101 (Chroma
+  C2: `Standard` geometry, materials and the V2 fog track).
+
 ## 0.7.40-orb.19 — bundled plugin 0.8100, unreleased
 
 - The in-game toast preview shows the bundled plugin version 0.8100 (Chroma

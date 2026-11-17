@@ -790,6 +790,108 @@ bool chroma_env_prop_keys(const ChromaEnvHost& host, void* const* lights, uint16
     }
     return true;
 }
+// -- C2 geometry (Chroma GeometryFactory, MaterialsManager) --
+// 2.04 RVAs of the overloads class_get_method_from_name cannot tell apart by argument count.
+static const uintptr_t kMaterialCtorShader = 0x2E1AB80, kMaterialSetFloatName = 0x2E20670;
+static ChromaMaterialCache g_materials;   // the run's Standard materials (GC handles; never destroyed)
+struct GeometryKit {
+    void *shader, *material_class, *string_class, *renderer_type, *collider_type, *metallic, *keywords;
+    const void *ctor, *set_keywords, *instancing, *gi, *color, *set_float, *create, *set_name, *set_layer, *shadows, *receive,
+               *shared, *move;
+    int32_t scene; bool ok; const char* why;
+};
+static bool overload(const Api& a, const void* info, uintptr_t base, uintptr_t rva) { return info && base && *(void* const*)info == (void*)(base + rva); }
+static void geometry_kit(Walk& w, const ChromaEnvHost& host, GeometryKit& k) {
+    const Api& a = w.a; const PaletteApis& c = w.c;
+    memset(&k, 0, sizeof(k)); k.why = "Unity methods missing";
+    void* shader_class = palette_class(a, c, "UnityEngine", "Shader"); k.material_class = palette_class(a, c, "UnityEngine", "Material");
+    void* go_class = palette_class(a, c, "UnityEngine", "GameObject"); void* object_class = palette_class(a, c, "UnityEngine", "Object");
+    void* renderer_class = palette_class(a, c, "UnityEngine", "Renderer"); void* collider_class = palette_class(a, c, "UnityEngine", "Collider");
+    void* scenes = palette_class(a, c, "UnityEngine.SceneManagement", "SceneManager");
+    const void* find = shader_class ? a.class_get_method_from_name(shader_class, "Find", 1) : NULL;
+    #define ORB_M(klass, name, n) (klass ? a.class_get_method_from_name(klass, name, n) : NULL)
+    k.ctor = ORB_M(k.material_class, ".ctor", 1); k.set_keywords = ORB_M(k.material_class, "set_shaderKeywords", 1);
+    k.instancing = ORB_M(k.material_class, "set_enableInstancing", 1); k.gi = ORB_M(k.material_class, "set_globalIlluminationFlags", 1);
+    k.color = ORB_M(k.material_class, "set_color", 1); k.set_float = ORB_M(k.material_class, "SetFloat", 2);
+    k.create = ORB_M(go_class, "CreatePrimitive", 1); k.set_name = ORB_M(object_class, "set_name", 1); k.set_layer = ORB_M(go_class, "set_layer", 1);
+    k.shadows = ORB_M(renderer_class, "set_shadowCastingMode", 1); k.receive = ORB_M(renderer_class, "set_receiveShadows", 1);
+    k.shared = ORB_M(renderer_class, "set_sharedMaterial", 1); k.move = ORB_M(scenes, "MoveGameObjectToScene", 2);
+    #undef ORB_M
+    if (!find || !k.ctor || !k.set_keywords || !k.instancing || !k.gi || !k.color || !k.set_float || !k.create || !k.set_name || !k.set_layer ||
+        !k.shadows || !k.receive || !k.shared || !k.move || !w.m.destroy || !w.m.components) return;
+    if (!overload(a, k.ctor, host.base, kMaterialCtorShader) || !overload(a, k.set_float, host.base, kMaterialSetFloatName)) {
+        k.why = "Material overloads differ from 2.04"; return;
+    }
+    k.renderer_type = w.type_of(renderer_class); k.collider_type = w.type_of(collider_class);
+    void* name = a.string_new(kChromaStandardShader); void* args[1] = {name};
+    k.shader = name ? w.call(find, NULL, args, "Shader.Find") : NULL;
+    if (w.failed || !k.shader) { k.why = w.failed ? w.what : "shader Custom/SimpleLit not loaded"; w.failed = false; return; }
+    k.metallic = a.string_new("_Metallic"); k.string_class = name ? a.object_get_class(name) : NULL;
+    k.keywords = k.string_class ? a.array_new(k.string_class, kChromaStandardKeywordCount) : NULL;
+    for (int i = 0; k.keywords && i < kChromaStandardKeywordCount; ++i) {
+        void* text = a.string_new(kChromaStandardKeywords[i]);
+        if (!text) { k.keywords = NULL; break; }
+        a.gc_wbarrier_set_field(k.keywords, (void**)((char*)k.keywords + 0x20 + (size_t)i * 8), text);
+    }
+    if (!k.renderer_type || !k.collider_type || !k.metallic || !k.keywords) { k.why = "type objects or strings unavailable"; return; }
+    k.ok = true; k.why = "";
+}
+// Chroma MaterialsManager for Standard: Custom/SimpleLit, instancing, GI RealtimeEmissive, colour, _Metallic 0, keywords.
+static void* geometry_material(Walk& w, GeometryKit& k, const ChromaMaterial& m) {
+    const Api& a = w.a;
+    const float none[4] = {0, 0, 0, 0};
+    ChromaMaterialCache::Item* item = chroma_material_find(g_materials, m.has_color ? m.rgba : none);
+    if (!item) return NULL;
+    if (item->material && at<uintptr_t>(item->material, 0x10)) return item->material;   // alive (m_CachedPtr)
+    if (item->handle) { a.gchandle_free(item->handle); item->handle = 0; item->material = NULL; }
+    void* material = a.object_new(k.material_class);
+    if (!material) return NULL;
+    void* args[2] = {k.shader, NULL};
+    w.call(k.ctor, material, args, "Material..ctor(Shader)");
+    bool on = true; int32_t gi = 2; float metallic = 0.0f; float color[4]; memcpy(color, item->rgba, sizeof(color));
+    args[0] = k.keywords; w.call(k.set_keywords, material, args, "Material.set_shaderKeywords");
+    args[0] = &on; w.call(k.instancing, material, args, "Material.set_enableInstancing");
+    args[0] = &gi; w.call(k.gi, material, args, "Material.set_globalIlluminationFlags");
+    args[0] = color; w.call(k.color, material, args, "Material.set_color");
+    args[0] = k.metallic; args[1] = &metallic; w.call(k.set_float, material, args, "Material.SetFloat");
+    if (w.failed) return NULL;
+    item->handle = a.gchandle_new(material, true);
+    if (!item->handle) return NULL;
+    item->material = material;
+    return material;
+}
+static void* first_component(Walk& w, void* game_object, void* type) {
+    void* list = w.components_of(game_object, type, false);
+    return list && !w.failed && w.a.array_length(list) ? component_at(list, 0) : NULL;
+}
+// One primitive: created, named, layered, rendered with its material, moved into the map's environment scene
+// (it dies with it), then placed like a found object (transform, active, tracks).
+static bool create_geometry(Walk& w, const GeometryKit& k, const ChromaEnvEntry& e, void* material, ApplyStats& s, unsigned* types) {
+    const Api& a = w.a;
+    int32_t type = e.geometry_type; void* args[2] = {&type, NULL};
+    void* go = w.call(k.create, NULL, args, "GameObject.CreatePrimitive");
+    if (!go || w.failed) return false;
+    args[0] = a.string_new(kChromaGeometryNames[e.geometry_type]); w.call(k.set_name, go, args, "Object.set_name");
+    int32_t layer = 14; args[0] = &layer; w.call(k.set_layer, go, args, "GameObject.set_layer");
+    void* renderer = first_component(w, go, k.renderer_type);
+    if (renderer && !w.failed) {
+        int32_t off = 0; bool receive = false;
+        args[0] = &off; w.call(k.shadows, renderer, args, "Renderer.set_shadowCastingMode");
+        args[0] = &receive; w.call(k.receive, renderer, args, "Renderer.set_receiveShadows");
+        args[0] = material; w.call(k.shared, renderer, args, "Renderer.set_sharedMaterial");
+    }
+    if (!e.collision && !w.failed) {
+        void* collider = first_component(w, go, k.collider_type);
+        if (collider && !w.failed) { args[0] = collider; w.call(w.m.destroy, NULL, args, "Object.Destroy"); }
+    }
+    int32_t scene = k.scene; args[0] = go; args[1] = &scene;
+    if (scene && !w.failed) w.call(k.move, NULL, args, "SceneManager.MoveGameObjectToScene");
+    void* transform = w.failed ? NULL : w.call(w.m.transform, go, NULL, "GameObject.get_transform");
+    if (!transform || w.failed) return false;
+    ChromaEnvLines::Ref ref = {transform, go, 0};
+    ++types[e.geometry_type];
+    return apply_one(w, e, ref, s);
+}
 void chroma_env_fog_release(ChromaFogTarget& t) {
     if (!t.so) return;
     at<float>(t.so, 0x1C) = 0.0f;                                         // BloomFogSO._transition
@@ -873,8 +975,36 @@ bool chroma_env_apply(const ChromaEnvHost& host, const ChromaChart& chart, bool 
             host.log(line);
         }
     }
+    // C2: geometry entries create primitives, in entry order (later entries do not find them: the lines are not grown).
+    uint32_t geometry_total = 0, geometry_made = 0; unsigned types[kChromaGeometryTypes] = {0, 0, 0, 0, 0, 0};
+    for (uint32_t k = 0; k < chart.env_count; ++k) if (chart.env[k].method == kEnvMethodGeometry) ++geometry_total;
+    GeometryKit kit; memset(&kit, 0, sizeof(kit)); void* mats[kChromaMaxMaterials]; memset(mats, 0, sizeof(mats));
+    const uint64_t geometry_start = sceKernelGetProcessTime(); bool geometry_on = false; unsigned mats_ok = 0;
+    if (loaded && geometry_total) {
+        geometry_kit(w, host, kit);
+        for (size_t i = 0; kit.ok && i < w.lines.count && !kit.scene && !w.failed; ++i) {   // the map's environment scene
+            void* go = w.lines.refs[i].object; int32_t handle = 0; char scene[64];
+            if (!go || !w.value(w.call(w.m.scene, go, NULL, "GameObject.get_scene"), handle) || !handle) continue;
+            void* args[1] = {&handle};
+            if (w.text(w.call(w.m.scene_name, NULL, args, "Scene.GetNameInternal"), scene, sizeof(scene)) && !strcmp(scene, chart.env_name)) kit.scene = handle;
+        }
+        for (uint8_t i = 0; kit.ok && i < chart.material_count && !w.failed; ++i) { mats[i] = geometry_material(w, kit, chart.materials[i]); if (mats[i]) ++mats_ok; }
+        geometry_on = kit.ok && !w.failed && kit.scene && mats_ok == chart.material_count;
+        if (!geometry_on) {
+            snprintf(line, sizeof(line), "[CHROMA GEOMETRY] off: %s; %u objects not created", !kit.ok ? kit.why : w.failed ? w.what : !kit.scene
+                     ? "environment scene handle not found" : "material not built", geometry_total);
+            host.log(line); w.failed = false;
+        }
+    }
     for (uint32_t k = 0; loaded && k < chart.env_count && !w.failed; ++k) {
         const ChromaEnvEntry& e = chart.env[k];
+        if (e.method == kEnvMethodGeometry) {
+            if (!geometry_on) continue;
+            if (create_geometry(w, kit, e, mats[e.material], s, types)) { ++geometry_made; continue; }
+            snprintf(line, sizeof(line), "[CHROMA GEOMETRY] %s threw; the remaining objects are not created", w.what);   // once: no retries
+            host.log(line); w.failed = false; geometry_on = false;
+            continue;
+        }
         const char* pattern = chart.env_ids + e.id_at;
         if (e.method == kEnvRegex && !chroma_regex_compile(pattern, e.id_len, g_entry_regex)) { ++s.not_found; continue; }   // decoder checked it
         ++s.entries; unsigned hits = 0;
@@ -916,6 +1046,13 @@ bool chroma_env_apply(const ChromaEnvHost& host, const ChromaChart& chart, bool 
              s.not_found, s.skipped, s.rings, s.boxes, s.parts_full, s.background, s.copies, s.copied, s.lights, s.pending_full, s.refused, s.tubes, s.fogs,
              s.components_refused, s.relit + s.renumbered, s.relit, s.lights_refused, s.bound);
     host.log(line);
+    if (geometry_total) {
+        const uint64_t ms = (sceKernelGetProcessTime() - geometry_start) / 1000;
+        snprintf(line, sizeof(line), "[CHROMA GEOMETRY] created %u of %u (sphere %u, capsule %u, cylinder %u, cube %u, plane %u, quad %u), "
+                 "material %s (%u, cache %d), %lu ms", geometry_made, geometry_total, types[0], types[1], types[2], types[3], types[4], types[5],
+                 kit.ok && mats_ok == chart.material_count ? "ok" : "failed", mats_ok, g_materials.count, (unsigned long)ms);
+        host.log(line);
+    }
     return true;
 }
 } // namespace BsdAdditive

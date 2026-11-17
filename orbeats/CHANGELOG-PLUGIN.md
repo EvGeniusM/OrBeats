@@ -1,3 +1,23 @@
+## 0.8101 — Chroma C2: `Standard` geometry, materials and the V2 fog track (level 11)
+
+- Declares `ORB_CHROMA_V11` and reads `BSDACHR9` sidecars. Environment entries
+  with geometry create Unity primitives (`GameObject.CreatePrimitive`, named
+  `<Type>Standard`, layer 14, no shadows, collider removed unless `collision`),
+  moved into the map's environment scene so they go with it, then placed like
+  found objects (transform, left-handed mirror, `active`, C1 tracks).
+- Materials: one `Custom/SimpleLit` material per colour for the whole run
+  (at most 64; instancing, GI RealtimeEmissive, `_Metallic` 0, Chroma's
+  keywords the shader knows plus the 16 options of its matching PS4 variants).
+  A missing shader or a material that cannot be built turns the level's
+  geometry off (one `[CHROMA GEOMETRY] off: …` line); the rest of Chroma runs.
+  One `[CHROMA GEOMETRY] created N of M (…), material ok, X ms` line per level.
+- V2 `AssignFogTrack`: after the environment, the level gets its own copy of
+  the default fog params; from the assign time the fog track's attenuation,
+  offset, startY and height are written when they change, `_transition` is 1
+  and the shader parameters are updated. The game resets the fog on every scene
+  load (menu included); one `[CHROMA FOG]` line per level.
+- Not hardware-verified.
+
 ## 0.8100 — Chroma C1: rings and boxes of child objects do not follow animations
 
 - Verified on PS4 (0.8099, 2026-11-17): BTS 30097 animations match the PC

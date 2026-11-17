@@ -459,4 +459,4 @@ def test_strip_drops_the_animation_keys():
 def test_plugin_declares_level_ten():
     from pathlib import Path
     code = (Path(__file__).resolve().parents[1] / "src/main.cpp").read_text(encoding="utf-8")
-    assert "ORB_CHROMA_V9 ORB_CHROMA_V10\"" in code
+    assert "ORB_CHROMA_V9 ORB_CHROMA_V10 " in code

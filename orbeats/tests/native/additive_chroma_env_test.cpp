@@ -28,8 +28,29 @@ static void anim_targets() {
     assert(chroma_anim_touched(t.items[0], dirty, 8) && !chroma_anim_touched(t.items[1], dirty, 8));
     ChromaAnimBinding far; memset(&far, 0, sizeof(far)); far.n = 1; far.tracks[0] = 9; assert(!chroma_anim_touched(far, dirty, 8));
 }
+// C2: one Standard material per colour (process-wide, at most 64); Chroma's keywords the shader knows.
+static void materials() {
+    static ChromaMaterialCache cache; memset(&cache, 0, sizeof(cache));
+    const float none[4] = {0, 0, 0, 0}, red[4] = {1, 0, 0, 1}, red_half[4] = {1, 0, 0, 0.5f};
+    ChromaMaterialCache::Item* a = chroma_material_find(cache, none);
+    assert(a && cache.count == 1 && !a->material && !memcmp(a->rgba, none, sizeof(none)));
+    a->material = (void*)0x10;
+    assert(chroma_material_find(cache, none) == a && cache.count == 1);   // the same colour: the same material
+    ChromaMaterialCache::Item* b = chroma_material_find(cache, red);
+    assert(b && b != a && cache.count == 2 && !b->material && b->rgba[0] == 1);
+    assert(chroma_material_find(cache, red_half) != b && cache.count == 3);   // all four floats count
+    for (int i = 3; i < kChromaMaxMaterials; ++i) { float c[4] = {(float)i, 0, 0, 1}; assert(chroma_material_find(cache, c)); }
+    assert(cache.count == kChromaMaxMaterials);
+    float extra[4] = {99, 0, 0, 1}; assert(!chroma_material_find(cache, extra));   // full: no material
+    assert(chroma_material_find(cache, red) == b);                                // known colours still resolve
+    assert(kChromaStandardKeywordCount == 24 && !strcmp(kChromaStandardKeywords[0], "DIFFUSE") &&
+           !strcmp(kChromaStandardKeywords[7], "MULTIPLY_REFLECTIONS") && !strcmp(kChromaStandardKeywords[23], "_SMOOTHNESS_TEXTURE_NONE"));
+    for (int i = 0; i < kChromaStandardKeywordCount; ++i) for (int j = 0; j < i; ++j) assert(strcmp(kChromaStandardKeywords[i], kChromaStandardKeywords[j]));
+    assert(!strcmp(kChromaGeometryNames[3], "CubeStandard") && !strcmp(kChromaGeometryNames[0], "SphereStandard") &&
+           !strcmp(kChromaGeometryNames[5], "QuadStandard"));
+}
 int main() {
-    anim_targets();
+    anim_targets(); materials();
     // Chroma's scene rule.
     assert(chroma_env_scene_wanted("BillieEnvironment") && chroma_env_scene_wanted("Environment"));
     assert(!chroma_env_scene_wanted("MainMenu") && !chroma_env_scene_wanted("MenuEnvironment") && !chroma_env_scene_wanted("GameCore"));

@@ -1352,6 +1352,7 @@ bool chroma_install(const ChromaHost& host) {
     g_env_dump = env_flag >= 0; if (env_flag >= 0) sceKernelClose(env_flag);
     if (!g_diagnostic) {
         g_env_host.api = host.api; g_env_host.classes = host.classes; g_env_host.log = host.log; g_env_host.lights = &g_light_hooks;
+        g_env_host.base = host.base;
         if (!host.classes || !code_matches(host.base, kTimeUpdate)) say("[CHROMA ENV] time-sync fingerprint differs or no class lookup; environment unchanged");
         else {
             Detour_Construct(&g_env_detour, DetourMode_x64);
