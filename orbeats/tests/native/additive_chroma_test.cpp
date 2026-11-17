@@ -676,8 +676,112 @@ static void reference_v8(const char* path) {
     assert(s.time == 1.0f && s.track == 1 && s.prop == 4 && s.repeat == 2 && s.point_count == 3 && c.points[s.first_point + 1].easing == 25 && c.points[s.first_point + 1].v[0] == 2);
     chroma_free(c, released);
 }
+// ── v9 (level 11): materials, geometry entries, V2 fog track ─────────────────
+struct Nine {
+    unsigned geo_fields = kEnvScale, geo_ext = 0, geo_type = 3, geo_material = 0, geo_collision = 0, tracks = 2;
+    unsigned prop0 = kAnimPosition, track0 = 0, prop1 = kAnimAttenuation, track1 = 1, fog_track = 1, materials = 2;
+    unsigned preset1 = 0, flags1 = 1, method = kEnvMethodGeometry;
+    float fog_time = 0.25f, fog_value = 0.2f;
+    bool extra = false;
+};
+static Nine nine_k;
+// Entries: 0 geometry Cube (material 0) scale [1, 1, 1] on track 0; 1 Exact "a" inactive.
+static void nine_entries(Bytes& p) {
+    const Nine& k = nine_k;
+    u8(p, k.method); if (k.method != kEnvMethodGeometry) { u16(p, 1); p.push_back('g'); }
+    u8(p, k.geo_fields); if (k.geo_fields & kEnvDuplicate) u8(p, 2);
+    u8(p, k.geo_ext); if (k.geo_ext & kEnvTubeAlpha) real(p, 1);
+    if (k.geo_fields & kEnvScale) { real(p, 1); real(p, 1); real(p, 1); }
+    if (k.method == kEnvMethodGeometry) { u8(p, k.geo_type); u8(p, k.geo_material); u8(p, k.geo_collision); }
+    u8(p, kEnvExact); u16(p, 1); p.push_back('a'); u8(p, kEnvHasActive); u8(p, 0);
+}
+static Bytes nine_chart(const Nine& k) {
+    nine_k = k;
+    Bytes p = env_chart("BTSEnvironment", 2, nine_entries); u8(p, 0);   // no light-key table
+    u16(p, k.tracks); u8(p, 1); u16(p, 0); u8(p, 0);
+    u32(p, 2);
+    // 0.0 s track 0 position, instant: (0, [0, 1, 0])
+    real(p, 0); u16(p, k.track0); u8(p, k.prop0); u8(p, kAnimInstant); real(p, 0); u32(p, 0); u8(p, 1); u16(p, 1);
+    real(p, 0); for (int j = 0; j < (k.prop0 >= kAnimAttenuation ? 1 : 3); ++j) real(p, j == 1 ? 1.0f : 0.0f); u8(p, 1);
+    // 0.5 s fog attenuation over 1 s: (0, 0.1) -> (1, fog_value)
+    real(p, 0.5f); u16(p, k.track1); u8(p, k.prop1); u8(p, 0); real(p, 1); u32(p, 0); u8(p, 1); u16(p, 2);
+    const int size = k.prop1 >= kAnimAttenuation ? 1 : 3;
+    real(p, 0); for (int j = 0; j < size; ++j) real(p, 0.1f); u8(p, 1);
+    real(p, 1); for (int j = 0; j < size; ++j) real(p, k.fog_value); u8(p, 1);
+    u16(p, k.fog_track); real(p, k.fog_time);
+    u8(p, k.materials);
+    for (unsigned i = 0; i < k.materials; ++i) {
+        if (i != 1) { u8(p, 0); u8(p, 0); continue; }
+        u8(p, k.preset1); u8(p, k.flags1); if (k.flags1 & 1) color(p, 1, 0, 0, 1);
+    }
+    if (k.extra) u8(p, 0);
+    return p;
+}
+static void refused9(const Nine& k, const char* why) {
+    ChromaChart z; if (decode(seal(nine_chart(k), '9'), z) != ChromaInvalid) { fprintf(stderr, "accepted v9: %s\n", why); abort(); }
+    assert(zeroed(z) && live == 0);
+}
+static void v9() {
+    Nine good9; ChromaChart c; Bytes file = seal(nine_chart(good9), '9');
+    assert(decode(file, c) == ChromaLoaded && c.env_count == 2 && c.track_total == 2 && c.anim_count == 2 && c.point_count == 3);
+    const ChromaEnvEntry& g = c.env[0];
+    assert(g.method == kEnvMethodGeometry && !g.id_len && g.geometry_type == 3 && g.material == 0 && !g.collision && g.fields == kEnvScale);
+    assert(g.scale[0] == 1 && g.track_count == 1 && g.tracks[0] == 0 && c.env[1].method == kEnvExact && c.env_id_bytes == 1);
+    assert(c.material_count == 2 && !c.materials[0].has_color && c.materials[1].has_color && c.materials[1].rgba[0] == 1 && c.materials[1].rgba[3] == 1);
+    assert(c.fog_track == 1 && c.fog_time == 0.25f);
+    const ChromaAnimEvent& f = c.anim[1];
+    assert(f.prop == kAnimAttenuation && chroma_anim_scalar(f.prop) && !chroma_anim_scalar(kAnimScale) && f.point_count == 2);
+    assert(c.points[f.first_point + 1].v[0] == 0.2f && c.points[f.first_point + 1].v[1] == 0 && c.points[f.first_point].v[0] == 0.1f);
+    chroma_free(c, released); assert(live == 0);
+    { Nine k; k.fog_track = kChromaNoFogTrack; k.track1 = 0; k.prop1 = kAnimScale; ChromaChart z;   // no fog: plain v9
+      assert(decode(seal(nine_chart(k), '9'), z) == ChromaLoaded && z.fog_track == kChromaNoFogTrack); chroma_free(z, released); }
+    { Nine k; k.geo_fields = 0; ChromaChart z;   // a geometry entry with nothing else still creates an object
+      assert(decode(seal(nine_chart(k), '9'), z) == ChromaLoaded && !z.env[0].fields); chroma_free(z, released); }
+    { Nine k; k.geo_collision = 1; k.geo_material = 1; k.geo_type = 5; ChromaChart z;
+      assert(decode(seal(nine_chart(k), '9'), z) == ChromaLoaded && z.env[0].collision == 1 && z.env[0].material == 1 && z.env[0].geometry_type == 5); chroma_free(z, released); }
+    { Nine k; k.geo_fields = kEnvScale | kEnvDuplicate; refused9(k, "geometry with duplicate"); }
+    { Nine k; k.geo_ext = kEnvTubeAlpha; refused9(k, "geometry with components"); }
+    { Nine k; k.geo_type = 6; refused9(k, "type 6"); }
+    { Nine k; k.geo_material = 2; refused9(k, "material >= materials"); }
+    { Nine k; k.materials = 0; refused9(k, "geometry without materials"); }
+    { Nine k; k.geo_collision = 2; refused9(k, "collision 2"); }
+    { Nine k; k.flags1 = 2; refused9(k, "material flags 2"); }
+    { Nine k; k.preset1 = 1; refused9(k, "preset 1"); }
+    { Nine k; k.materials = 65; refused9(k, "65 materials"); }
+    { Nine k; k.fog_track = 2; refused9(k, "fog track >= track_total"); }
+    { Nine k; k.prop1 = 9; refused9(k, "prop 9"); }
+    { Nine k; k.track1 = 0; refused9(k, "fog property on another track"); }
+    { Nine k; k.track0 = 1; refused9(k, "position on the fog track"); }
+    { Nine k; k.fog_time = -1.0f; refused9(k, "negative fog time"); }
+    { Nine k; k.fog_value = 2e5f; refused9(k, "fog value out of range"); }
+    { Nine k; k.fog_value = NAN; refused9(k, "fog value NaN"); }
+    { Nine k; k.extra = true; refused9(k, "extra byte"); }
+    { Nine k; k.method = 5; refused9(k, "method 5"); }
+    { ChromaChart z; assert(decode(seal(nine_chart(good9), '8'), z) == ChromaInvalid); }   // a v8 reader knows no geometry
+    for (int k = 0; k < kChromaCounts; ++k) { calls = 0; fail_at = k; ChromaChart z; assert(decode(file, z) == ChromaInvalid && zeroed(z) && live == 0); }
+    fail_at = -1;
+}
+// The level-11 reference written by tests/chroma_reference.py::reference_sidecar_v9.
+static void reference_v9(const char* path) {
+    FILE* fp = fopen(path, "rb"); assert(fp); Bytes file(1 << 16); size_t n = fread(file.data(), 1, file.size(), fp); fclose(fp); assert(n && n < file.size()); file.resize(n);
+    ChromaChart c; assert(decode(file, c, 0, 4) == ChromaLoaded && !strcmp(c.env_name, "BTSEnvironment") && c.env_count == 3);
+    assert(c.env[0].method == kEnvRegex && c.env[0].fields == kEnvHasActive && !c.env[0].track_count);
+    const ChromaEnvEntry& cube = c.env[1];
+    assert(cube.method == kEnvMethodGeometry && cube.geometry_type == 3 && cube.material == 0 && !cube.collision);
+    assert(cube.fields == (kEnvScale | kEnvPosition) && cube.scale[1] == 2 && fabsf(cube.position[0] - 0.6f) < 1e-6f && cube.track_count == 1 && cube.tracks[0] == 0);
+    const ChromaEnvEntry& sphere = c.env[2];
+    assert(sphere.method == kEnvMethodGeometry && sphere.geometry_type == 0 && sphere.material == 1 && sphere.collision == 1);
+    assert(sphere.fields == kEnvRotation && sphere.rotation[1] == 90 && !sphere.track_count);
+    assert(c.material_count == 2 && !c.materials[0].has_color && c.materials[1].has_color && c.materials[1].rgba[0] == 1 && !c.materials[1].rgba[1]);
+    assert(c.track_total == 2 && c.fog_track == 1 && c.fog_time == 0.5f && c.anim_count == 3 && c.point_count == 4);
+    assert(c.anim[0].prop == kAnimPosition && c.anim[0].track == 0 && fabsf(c.points[0].v[1] - 0.6f) < 1e-6f);
+    assert(c.anim[1].prop == kAnimAttenuation && c.anim[1].track == 1 && c.points[c.anim[1].first_point].v[0] == 0.0001f);
+    const ChromaAnimEvent& h = c.anim[2];
+    assert(h.prop == kAnimHeight && h.time == 1.0f && fabsf(h.duration - 2.0f) < 1e-4f && h.point_count == 2 && c.points[h.first_point + 1].v[0] == 10 && c.points[h.first_point + 1].easing == 5);
+    chroma_free(c, released);
+}
 int main(int argc, char** argv) {
-    accepts(); refuses(); v2(); v3(); v4(); v5(); v6(); v7(); v8(); bombs_set(); spawn_effect(); left_handed(); assert(live == 0);
+    accepts(); refuses(); v2(); v3(); v4(); v5(); v6(); v7(); v8(); v9(); bombs_set(); spawn_effect(); left_handed(); assert(live == 0);
     if (argc > 1) reference(argv[1]);
     if (argc > 2) reference_v2(argv[2]);
     if (argc > 3) reference_v3(argv[3]);
@@ -686,6 +790,7 @@ int main(int argc, char** argv) {
     if (argc > 6) reference_v6(argv[6]);
     if (argc > 7) reference_v7(argv[7]);
     if (argc > 8) reference_v8(argv[8]);
+    if (argc > 9) reference_v9(argv[9]);
     puts("chroma sidecar decoder ok");
     return 0;
 }

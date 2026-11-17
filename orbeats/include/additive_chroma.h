@@ -4,7 +4,8 @@
 // "BSDACHR5" = BSDACHR4 + TubeBloomPrePassLight/BloomFogEnvironment values,
 // "BSDACHR6" = BSDACHR5 + ILightWithId lightID/type and the light-key table,
 // "BSDACHR7" = BSDACHR6 + note flags (bombs, spawn effect) and V2 `_propID` groups,
-// "BSDACHR8" = BSDACHR7 + environment tracks and AnimateTrack keyframes, colours up to 100):
+// "BSDACHR8" = BSDACHR7 + environment tracks and AnimateTrack keyframes, colours up to 100,
+// "BSDACHR9" = BSDACHR8 + Standard materials, primitive geometry entries and the V2 fog track):
 // explicit little-endian decode, no struct mapping,
 // whole-file validation before any chart is exposed. No SDK/game dependency so
 // the exact production decoder runs under host sanitizers.
@@ -62,8 +63,14 @@ enum ChromaEnvExt { kEnvTubeAlpha = 1, kEnvTubeFog = 2, kEnvFogAttenuation = 4, 
 // Chroma's insertion order. Event lights are then keys, resolved by the plugin's live table.
 static const uint16_t kChromaTableAbsent = 0xFFFF;
 static const int kChromaTableTypes = 5;
+// v9 (level 11, C2): an entry with method kEnvMethodGeometry creates a primitive instead of a lookup: no
+// id (id_len 0), no duplicate bit, ext 0; after its values u8 type (Unity PrimitiveType 0..5: Sphere,
+// Capsule, Cylinder, Cube, Plane, Quad), u8 material (< the chart's material table), u8 collision 0/1.
+static const uint8_t kEnvMethodGeometry = 255, kChromaGeometryTypes = 6, kChromaMaxMaterials = 64;
+static const uint32_t kChromaMaxGeometry = 2000;
 struct ChromaEnvEntry {
     uint8_t method, fields, duplicate, ext; uint16_t id_len; uint32_t id_at;
+    uint8_t geometry_type, material, collision;   // v9, method == kEnvMethodGeometry
     float scale[3], position[3], local_position[3], rotation[3], local_rotation[3];
     float tube[2];   // TubeBloomPrePassLight colorAlphaMultiplier, bloomFogIntensityMultiplier
     float fog[4];    // BloomFogEnvironment attenuation, offset, startY (heightFogStartY), height (heightFogHeight)
@@ -76,9 +83,18 @@ struct ChromaEnvEntry {
 // quaternion x, y, z, w (rotation, localRotation), u8 easing. Times and durations are seconds.
 static const uint16_t kChromaMaxTracks = 4096, kChromaMaxEventPoints = 1024; static const uint8_t kChromaMaxEntryTracks = 8;
 static const uint32_t kChromaMaxAnimEvents = 20000, kChromaMaxAnimPoints = 200000;
-enum ChromaAnimProp { kAnimPosition, kAnimLocalPosition, kAnimRotation, kAnimLocalRotation, kAnimScale, kAnimPropCount };
+// v9: props 5..8 are the V2 fog track's scalars (BloomFogEnvironmentParams attenuation, offset,
+// heightFogStartY, heightFogHeight), one float per point, only on the fog track; after the events
+// u16 fog track (kChromaNoFogTrack: none, else < tracks) and f32 AssignFogTrack time (seconds).
+enum ChromaAnimProp { kAnimPosition, kAnimLocalPosition, kAnimRotation, kAnimLocalRotation, kAnimScale,
+                      kAnimAttenuation, kAnimOffset, kAnimStartY, kAnimHeight, kAnimPropCount };
+static const uint8_t kAnimTransformProps = kAnimAttenuation;   // props of a v8 sidecar
+static const uint16_t kChromaNoFogTrack = 0xFFFF;
 enum ChromaAnimFlag { kAnimInstant = 1 };
 inline bool chroma_anim_rotation(uint8_t prop) { return prop == kAnimRotation || prop == kAnimLocalRotation; }
+inline bool chroma_anim_scalar(uint8_t prop) { return prop >= kAnimAttenuation && prop < kAnimPropCount; }
+// v9: after the animation block, u8 n (<= 64) materials: u8 preset (0 Standard), u8 flags (1: rgba follows), [4 f32].
+struct ChromaMaterial { uint8_t preset, has_color; float rgba[4]; };
 struct ChromaAnimEvent { float time, duration; uint32_t repeat, first_point; uint16_t track, point_count; uint8_t prop, flags, easing; };
 struct ChromaAnimPoint { float t; float v[4]; uint8_t easing; };
 // used: claimed by a live spawn this level. Bombs: colour type kChromaBombColorType, kind kChromaBombKind (v7).
@@ -98,8 +114,10 @@ struct ChromaChart {
     uint16_t* table; uint32_t table_pairs;                                   // (key, index) pairs, types in order
     uint16_t track_total;                                                    // v8: tracks; events and entries index them
     ChromaAnimEvent* anim; uint32_t anim_count; ChromaAnimPoint* points; uint32_t point_count;
+    ChromaMaterial* materials; uint8_t material_count;                       // v9: indexed by ChromaEnvEntry::material
+    uint16_t fog_track; float fog_time;                                      // v9: kChromaNoFogTrack without AssignFogTrack
 };
-enum { kChromaCounts = 10 };  // events, notes, walls, light ids, name bytes, env entries, env id bytes, table pairs, anim events, points
+enum { kChromaCounts = 11 };  // events, notes, walls, light ids, name bytes, env entries, env id bytes, table pairs, anim events, points, materials
 enum ChromaDecode { ChromaLoaded, ChromaNoChart, ChromaInvalid };
 
 struct ChromaReader {
@@ -127,7 +145,8 @@ inline bool chroma_printable(const unsigned char* p, size_t n) { for (size_t i =
 // Entries of the last environment block that change nothing themselves (v8: allowed only with tracks).
 inline uint8_t* chroma_bare_entries() { static uint8_t bare[kChromaMaxEnvEntries / 8]; return bare; }
 // BSDACHR3 environment block. Every Regex id must compile in the plugin's subset.
-inline bool chroma_walk_env(ChromaReader& r, ChromaChart* fill, uint32_t& entries, uint32_t& id_total, int version) {
+// `need`: 1 + the highest material a geometry entry uses (0 without geometry), checked by chroma_walk_materials.
+inline bool chroma_walk_env(ChromaReader& r, ChromaChart* fill, uint32_t& entries, uint32_t& id_total, int version, uint32_t& need) {
     static ChromaRegex scratch;   // decoder runs on one thread (level load); 13 KiB kept off the stack
     uint8_t name_len = r.u8(); if (!r.ok || name_len > kChromaMaxEnvName || name_len > r.n || !chroma_printable(r.p, name_len)) return false;
     if (fill) { memcpy(fill->env_name, r.p, name_len); fill->env_name[name_len] = 0; }
@@ -135,19 +154,25 @@ inline bool chroma_walk_env(ChromaReader& r, ChromaChart* fill, uint32_t& entrie
     entries = r.u32(); id_total = 0;
     if (!r.ok || entries > kChromaMaxEnvEntries || (entries != 0) != (name_len != 0)) return false;
     uint8_t* bare = chroma_bare_entries(); memset(bare, 0, kChromaMaxEnvEntries / 8);
+    uint32_t geometries = 0; need = 0;
     for (uint32_t i = 0; i < entries; ++i) {
         ChromaEnvEntry e; memset(&e, 0, sizeof(e));
-        e.method = r.u8(); e.id_len = r.u16(); e.id_at = id_total;
-        if (!r.ok || e.method >= kEnvMethodCount || !e.id_len || e.id_len > kChromaMaxEnvId || e.id_len > r.n || !chroma_printable(r.p, e.id_len)) return false;
-        if (e.method == kEnvRegex && !chroma_regex_compile((const char*)r.p, e.id_len, scratch)) return false;
-        if (fill) memcpy(fill->env_ids + id_total, r.p, e.id_len);
-        r.p += e.id_len; r.n -= e.id_len; id_total += e.id_len;
+        e.method = r.u8(); e.id_at = id_total;
+        const bool geometry = version >= 9 && e.method == kEnvMethodGeometry;
+        if (!geometry) {
+            e.id_len = r.u16();
+            if (!r.ok || e.method >= kEnvMethodCount || !e.id_len || e.id_len > kChromaMaxEnvId || e.id_len > r.n || !chroma_printable(r.p, e.id_len)) return false;
+            if (e.method == kEnvRegex && !chroma_regex_compile((const char*)r.p, e.id_len, scratch)) return false;
+            if (fill) memcpy(fill->env_ids + id_total, r.p, e.id_len);
+            r.p += e.id_len; r.n -= e.id_len; id_total += e.id_len;
+        } else if (++geometries > kChromaMaxGeometry) return false;
         e.fields = r.u8();
         const uint8_t mask = version >= 4 ? (uint8_t)(kEnvFieldMask | kEnvDuplicate) : (uint8_t)kEnvFieldMask;
         if (!r.ok || (e.fields & ~mask) || ((e.fields & kEnvActive) && !(e.fields & kEnvHasActive))) return false;
         if (e.fields & kEnvDuplicate) { e.duplicate = r.u8(); if (!r.ok || !e.duplicate || e.duplicate > kChromaMaxDuplicate) return false; }
         if (version >= 5) { e.ext = r.u8(); if (!r.ok || (e.ext & ~(version >= 6 ? kEnvExtMaskV6 : kEnvExtMask))) return false; }
-        if (!e.fields && !e.ext) {   // an entry changes something (v8: or carries tracks, checked by chroma_walk_anim)
+        if (geometry && ((e.fields & kEnvDuplicate) || e.ext)) return false;
+        if (!e.fields && !e.ext && !geometry) {   // an entry changes something (v8: or carries tracks, checked by chroma_walk_anim)
             if (version < 8) return false;
             bare[i >> 3] |= (uint8_t)(1u << (i & 7));
         }
@@ -157,6 +182,11 @@ inline bool chroma_walk_env(ChromaReader& r, ChromaChart* fill, uint32_t& entrie
         for (int v = 0; v < 6; ++v) if (e.ext & (1 << v)) *values[v] = r.real(-kChromaMaxEnvValue, kChromaMaxEnvValue);
         if (e.ext & kEnvLightKey) e.light_key = r.u16();
         if (e.ext & kEnvLightType) { e.light_type = r.u8(); if (e.light_type >= kChromaTableTypes) return false; }
+        if (geometry) {
+            e.geometry_type = r.u8(); e.material = r.u8(); e.collision = r.u8();
+            if (!r.ok || e.geometry_type >= kChromaGeometryTypes || e.collision > 1) return false;
+            if ((uint32_t)e.material + 1 > need) need = (uint32_t)e.material + 1;
+        }
         if (!r.ok) return false;
         if (fill) fill->env[i] = e;
     }
@@ -183,8 +213,19 @@ inline bool chroma_walk_table(ChromaReader& r, ChromaChart* fill, uint32_t& pair
     }
     return true;
 }
+// Steps over `events` animation records without checking their values (chroma_walk_anim checks them).
+inline bool chroma_skip_anim_events(ChromaReader& r, uint32_t events) {
+    if (events > kChromaMaxAnimEvents) return false;
+    for (uint32_t i = 0; i < events && r.ok; ++i) {
+        r.real(); r.u16(); const uint8_t prop = r.u8(); r.u8(); r.real(); r.u32(); r.u8(); const uint16_t n = r.u16();
+        const size_t per = 4 + 4 * (size_t)(chroma_anim_rotation(prop) ? 4 : chroma_anim_scalar(prop) ? 1 : 3) + 1;
+        if (!r.ok || (size_t)n * per > r.n) return false;
+        r.p += (size_t)n * per; r.n -= (size_t)n * per;
+    }
+    return r.ok;
+}
 // BSDACHR8 animation block; `entries`: the chart's environment entries (their bare bits are current).
-inline bool chroma_walk_anim(ChromaReader& r, ChromaChart* fill, uint32_t entries, uint32_t& events, uint32_t& points) {
+inline bool chroma_walk_anim(ChromaReader& r, ChromaChart* fill, uint32_t entries, uint32_t& events, uint32_t& points, int version) {
     const uint16_t tracks = r.u16(); if (!r.ok || tracks > kChromaMaxTracks) return false;
     if (fill) fill->track_total = tracks;
     const uint8_t* bare = chroma_bare_entries(); bool tracked = false;
@@ -199,17 +240,27 @@ inline bool chroma_walk_anim(ChromaReader& r, ChromaChart* fill, uint32_t entrie
         if (fill) fill->env[i].track_count = n;
     }
     events = r.u32(); points = 0;
-    if (!r.ok || events > kChromaMaxAnimEvents || (events != 0) != (tracks != 0) || (events != 0) != tracked) return false;
+    // v9: the fog trailer follows the events; read ahead of them so each event can be checked against it.
+    uint16_t fog = kChromaNoFogTrack; float fog_time = 0.0f;
+    if (version >= 9) {
+        ChromaReader ahead = r;
+        if (!chroma_skip_anim_events(ahead, events)) return false;
+        fog = ahead.u16(); fog_time = ahead.real(0.0f, kChromaMaxTime);
+        if (!ahead.ok || (fog != kChromaNoFogTrack && fog >= tracks)) return false;
+    }
+    if (fill) { fill->fog_track = fog; fill->fog_time = fog_time; }
+    const uint8_t props = version >= 9 ? (uint8_t)kAnimPropCount : kAnimTransformProps;
+    if (!r.ok || events > kChromaMaxAnimEvents || (events != 0) != (tracks != 0) || (events != 0) != (tracked || fog != kChromaNoFogTrack)) return false;
     float last = 0.0f;
     for (uint32_t i = 0; i < events; ++i) {
         ChromaAnimEvent e; memset(&e, 0, sizeof(e));
         e.time = r.real(0.0f, kChromaMaxTime); e.track = r.u16(); e.prop = r.u8(); e.flags = r.u8();
         e.duration = r.real(0.0f, kChromaMaxTime); e.repeat = r.u32(); e.easing = r.u8(); e.point_count = r.u16(); e.first_point = points;
-        if (!r.ok || e.time < last || e.track >= tracks || e.prop >= kAnimPropCount || (e.flags & ~kAnimInstant) ||
+        if (!r.ok || e.time < last || e.track >= tracks || e.prop >= props || chroma_anim_scalar(e.prop) != (e.track == fog) || (e.flags & ~kAnimInstant) ||
             (!(e.flags & kAnimInstant) && !(e.duration > 0.0f)) || e.easing < kChromaEaseFirst || e.easing > kChromaEaseLast ||
             !e.point_count || e.point_count > kChromaMaxEventPoints || e.point_count > kChromaMaxAnimPoints - points) return false;
         last = e.time;
-        const int size = chroma_anim_rotation(e.prop) ? 4 : 3; float t_last = 0.0f;
+        const int size = chroma_anim_rotation(e.prop) ? 4 : chroma_anim_scalar(e.prop) ? 1 : 3; float t_last = 0.0f;
         for (uint16_t k = 0; k < e.point_count; ++k) {
             ChromaAnimPoint q; memset(&q, 0, sizeof(q));
             q.t = r.real(t_last, 1.0f); t_last = q.t;
@@ -225,6 +276,23 @@ inline bool chroma_walk_anim(ChromaReader& r, ChromaChart* fill, uint32_t entrie
         points += e.point_count;
         if (fill) fill->anim[i] = e;
     }
+    if (version >= 9) { r.u16(); r.u32(); }   // the fog trailer, already checked
+    return r.ok;
+}
+// v9 material table; `need`: what the environment's geometry entries index.
+inline bool chroma_walk_materials(ChromaReader& r, ChromaChart* fill, uint32_t need, uint32_t& count) {
+    const uint8_t n = r.u8(); if (!r.ok || n > kChromaMaxMaterials || need > n) return false;
+    for (uint8_t i = 0; i < n; ++i) {
+        ChromaMaterial m; memset(&m, 0, sizeof(m));
+        m.preset = r.u8(); const uint8_t flags = r.u8();
+        if (!r.ok || m.preset != 0 || flags > 1) return false;
+        m.has_color = flags;
+        if (flags) r.color(m.rgba);
+        if (!r.ok) return false;
+        if (fill) fill->materials[i] = m;
+    }
+    count = n;
+    if (fill) fill->material_count = n;
     return true;
 }
 inline bool chroma_walk_chart(ChromaReader& r, ChromaChart* fill, uint32_t counts[kChromaCounts], int version) {
@@ -299,14 +367,17 @@ inline bool chroma_walk_chart(ChromaReader& r, ChromaChart* fill, uint32_t count
         if (!r.ok || v.time < last_time) return false;
         last_time = v.time; if (fill) fill->walls[i] = v;
     }
-    counts[0] = events; counts[1] = notes; counts[2] = walls; counts[3] = light_total; counts[4] = name_total; counts[5] = counts[6] = counts[7] = counts[8] = counts[9] = 0;
-    if (version >= 3 && !chroma_walk_env(r, fill, counts[5], counts[6], version)) return false;
+    counts[0] = events; counts[1] = notes; counts[2] = walls; counts[3] = light_total; counts[4] = name_total; counts[5] = counts[6] = counts[7] = counts[8] = counts[9] = counts[10] = 0;
+    uint32_t need = 0;
+    if (fill) fill->fog_track = kChromaNoFogTrack;
+    if (version >= 3 && !chroma_walk_env(r, fill, counts[5], counts[6], version, need)) return false;
     if (version >= 6 && !chroma_walk_table(r, fill, counts[7])) return false;
-    if (version >= 8 && !chroma_walk_anim(r, fill, counts[5], counts[8], counts[9])) return false;
+    if (version >= 8 && !chroma_walk_anim(r, fill, counts[5], counts[8], counts[9], version)) return false;
+    if (version >= 9 && !chroma_walk_materials(r, fill, need, counts[10])) return false;
     return true;
 }
 inline void chroma_free(ChromaChart& chart, void (*release)(void*)) {
-    if (release) { release(chart.events); release(chart.notes); release(chart.walls); release(chart.light_ids); release(chart.names); release(chart.env); release(chart.env_ids); release(chart.table); release(chart.anim); release(chart.points); }
+    if (release) { release(chart.events); release(chart.notes); release(chart.walls); release(chart.light_ids); release(chart.names); release(chart.env); release(chart.env_ids); release(chart.table); release(chart.anim); release(chart.points); release(chart.materials); }
     memset(&chart, 0, sizeof(chart));
 }
 // Validates the WHOLE file, then copies only the requested chart. `out` is
@@ -315,7 +386,7 @@ inline ChromaDecode chroma_decode(const unsigned char* bytes, size_t size, const
                                   ChromaChart& out, void* (*allocate)(size_t), void (*release)(void*)) {
     memset(&out, 0, sizeof(out));
     if (!bytes || !level_id || !allocate || !release || size < 20 || size > kChromaMaxBytes || memcmp(bytes, "BSDACHR", 7) ||
-        bytes[7] < '1' || bytes[7] > '8') return ChromaInvalid;
+        bytes[7] < '1' || bytes[7] > '9') return ChromaInvalid;
     const int version = bytes[7] - '0';
     ChromaReader r = {bytes + 8, size - 8, true, version >= 8 ? kChromaMaxColorV8 : kChromaMaxColor};
     uint32_t length = r.u32(); uint64_t digest = r.u64();
@@ -325,7 +396,7 @@ inline ChromaDecode chroma_decode(const unsigned char* bytes, size_t size, const
     r.p += id_size; r.n -= id_size;
     uint32_t charts = r.u32(); if (!r.ok || !charts || charts > kChromaMaxCharts) return ChromaInvalid;
     bool seen[5][5]; memset(seen, 0, sizeof(seen));
-    ChromaReader chosen = {NULL, 0, false, 0.0f}; uint32_t chosen_counts[kChromaCounts] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    ChromaReader chosen = {NULL, 0, false, 0.0f}; uint32_t chosen_counts[kChromaCounts] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
     for (uint32_t c = 0; c < charts; ++c) {
         uint8_t m = r.u8(), d = r.u8();
         if (!r.ok || m > 4 || d > 4 || seen[m][d]) return ChromaInvalid;
@@ -347,14 +418,16 @@ inline ChromaDecode chroma_decode(const unsigned char* bytes, size_t size, const
     out.table = (uint16_t*)allocate(sizeof(uint16_t) * 2 * ((size_t)chosen_counts[7] + 1));
     out.anim = (ChromaAnimEvent*)allocate(sizeof(ChromaAnimEvent) * ((size_t)chosen_counts[8] + 1));
     out.points = (ChromaAnimPoint*)allocate(sizeof(ChromaAnimPoint) * ((size_t)chosen_counts[9] + 1));
+    out.materials = (ChromaMaterial*)allocate(sizeof(ChromaMaterial) * ((size_t)chosen_counts[10] + 1));
     uint32_t counts[kChromaCounts];
     if (!out.events || !out.notes || !out.walls || !out.light_ids || !out.names || !out.env || !out.env_ids || !out.table ||
-        !out.anim || !out.points ||
+        !out.anim || !out.points || !out.materials ||
         !chroma_walk_chart(chosen, &out, counts, version)) {
         chroma_free(out, release); return ChromaInvalid;
     }
     out.event_count = counts[0]; out.note_count = counts[1]; out.wall_count = counts[2]; out.light_id_count = counts[3]; out.name_bytes = counts[4];
     out.env_count = counts[5]; out.env_id_bytes = counts[6]; out.table_pairs = counts[7]; out.anim_count = counts[8]; out.point_count = counts[9];
+    out.material_count = (uint8_t)counts[10];
     return ChromaLoaded;
 }
 // Left-handed play: the game mirrors the beatmap data before spawning (2.04 NoteData/SliderData.Mirror:

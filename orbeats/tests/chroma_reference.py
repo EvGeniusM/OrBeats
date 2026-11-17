@@ -327,15 +327,27 @@ ANIM_SCENARIOS = {
         {"b": 3, "t": "AnimateTrack", "d": {"track": "b", "duration": 40, "scale": [[1, 1, 1, 0], [5, 5, 5, 1, "easeInSine"]]}},
         {"b": 4, "t": "AnimateTrack", "d": {"track": "b", "duration": 1, "rotation": [[0, 0, 0, 0], [0, 0, 90, 1]]}}],
         ["a", "b"], [3.3, 3.4, 5.2, 6.0, 30.0]),
+    # Level 11 (V2): fog scalars on the AssignFogTrack track; entry tracks ["a"] (no events on it).
+    "fog_scalar": ([{"_time": 0, "_type": "AssignFogTrack", "_data": {"_track": "fog"}},
+                    {"_time": 0, "_type": "AnimateTrack", "_data": {"_track": "fog", "_duration": 4, "_attenuation": [
+                        [0.5, 0], [2, 1, "easeInOutExpo"]]}},
+                    {"_time": 2, "_type": "AnimateTrack", "_data": {"_track": "fog", "_height": [-400]}},
+                    {"_time": 4, "_type": "AnimateTrack", "_data": {"_track": "fog", "_duration": 2, "_startY": [
+                        [0, 0], [100, 0.5, "easeOutQuad"], [50, 1]], "_offset": [3]}}],
+        ["a"], [0.0, 0.5, 0.99, 1.0, 1.5, 2.2, 2.5, 3.5, 9.0]),
 }
 
 
 def anim_scenario(name):
     """(sidecar bytes, events) of a scenario: environment entry "X" on all its tracks."""
     events, tracks, _ = ANIM_SCENARIOS[name]
-    chart = {"version": "3.3.0", "customData": {
-        "environment": [{"id": "X", "lookupMethod": "Exact", "track": tracks}], "customEvents": events}}
-    records = additive_chroma.extract(chart, lambda beat: beat * 0.5, 10)
+    if "_time" in events[0]:  # V2 (level 11: fog)
+        chart = {"_version": "2.2.0", "_customData": {
+            "_environment": [{"_id": "X", "_lookupMethod": "Exact", "_track": tracks}], "_customEvents": events}}
+    else:
+        chart = {"version": "3.3.0", "customData": {
+            "environment": [{"id": "X", "lookupMethod": "Exact", "track": tracks}], "customEvents": events}}
+    records = additive_chroma.extract(chart, lambda beat: beat * 0.5, 11)
     records["environment"] = dict(name="BTSEnvironment", entries=records["environment"])
     data = additive_chroma.encode(LEVEL_ID, [dict(mode=0, difficulty=4, **records)])
     return data, records["animation"]["events"]

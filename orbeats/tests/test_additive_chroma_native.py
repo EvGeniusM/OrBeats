@@ -46,7 +46,9 @@ def test_sidecar_decoder_accepts_reference_and_refuses_damage(tmp_path):
     path_v7.write_bytes(module.reference_sidecar_v7())
     path_v8 = tmp_path / "reference-chroma-v8.bin"
     path_v8.write_bytes(module.reference_sidecar_v8())
-    paths = [path, path_v2, path_v3, path_v4, path_v5, path_v6, path_v7, path_v8]
+    path_v9 = tmp_path / "reference-chroma-v9.bin"
+    path_v9.write_bytes(module.reference_sidecar_v9())
+    paths = [path, path_v2, path_v3, path_v4, path_v5, path_v6, path_v7, path_v8, path_v9]
     assert b"decoder ok" in subprocess.run([str(binary), *map(str, paths)], check=True, capture_output=True).stdout
 
 
