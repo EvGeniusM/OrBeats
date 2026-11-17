@@ -18,6 +18,7 @@ MAX_TRACK_NAME = 256
 MAX_REPEAT = 0xFFFFFFFF
 MAX_CONCURRENT = 512  # simultaneous (track, property) x entries; spec C1, tuned on hardware
 ROTATIONS = (2, 3)  # rotation, localRotation in chroma.ANIM_PROPERTIES
+FOG_FIRST = len(chroma.ANIM_PROPERTIES)  # level 11: fog properties are 5-8 (chroma.FOG_PROPERTIES)
 
 
 def euler(x, y, z):
@@ -59,23 +60,24 @@ def _points(raw, prop, legacy, definitions, what):
         raw = definitions[raw]
     if not isinstance(raw, list) or not raw:
         raise ValueError("invalid Chroma points in " + what)
+    width = 1 if prop >= FOG_FIRST else 3  # fog properties are scalars
     if not isinstance(raw[0], list):
-        raw = [list(raw) + [0]]  # short form [x, y, z]: one point at t = 0
-        if len(raw[0]) != 4:
+        raw = [list(raw) + [0]]  # short form [x, y, z] / [v]: one point at t = 0
+        if len(raw[0]) != width + 1:
             raise ValueError("invalid Chroma points in " + what)
     if len(raw) > MAX_POINTS_EVENT:
         raise ValueError("too many Chroma points in " + what)
     scale = chroma.NOTE_LINES_DISTANCE if legacy and prop in (0, 1) else 1.0
     out, last = [], 0.0
     for point in raw:
-        if not isinstance(point, list) or len(point) not in (4, 5):
+        if not isinstance(point, list) or len(point) not in (width + 1, width + 2):
             raise ValueError("invalid Chroma point in " + what)
-        values = [_value(v, "Chroma point in " + what) for v in point[:3]]
-        t = _value(point[3], "Chroma point time in " + what)
+        values = [_value(v, "Chroma point in " + what) for v in point[:width]]
+        t = _value(point[width], "Chroma point time in " + what)
         if not last <= t <= 1.0:
             raise ValueError("Chroma point times must rise within 0..1 in " + what)
         last = t
-        easing = _easing(point[4], what) if len(point) == 5 else 1
+        easing = _easing(point[width + 1], what) if len(point) == width + 2 else 1
         vector = tuple(euler(*values)) if prop in ROTATIONS else tuple(v * scale for v in values)
         out.append((t, vector, easing))
     return out
@@ -96,10 +98,12 @@ def _definitions(custom, legacy):
 
 
 def animations(chart, seconds, entries):
-    """Keyframed `AnimateTrack` events of the chart; `entries`: chroma.environment(chart, 10).
+    """Keyframed `AnimateTrack` events of the chart; `entries`: chroma.environment(chart, 10/11).
 
     Numbers the entries' tracks in place (`tracks: [int]`); with no event left, the tracks
-    are removed again and entries that only carried a track are dropped."""
+    are removed again and entries that only carried a track are dropped. Level 11 (V2):
+    `fog=dict(track, time)` of the chart's `AssignFogTrack` (its track is kept without
+    entries; fog properties 5-8 only on it), None without one or without fog events."""
     legacy = chroma.is_v2(chart)
     custom = chroma._custom(chart, legacy)
     names = []
@@ -115,9 +119,29 @@ def animations(chart, seconds, entries):
     if not isinstance(raw_events, list):
         raise ValueError("invalid Chroma customEvents")
     time_key, data_key = ("_time", "_data") if legacy else ("b", "d")
+    kind_key = "_type" if legacy else "t"
     prefix = "_" if legacy else ""
+    fog = None
+    for raw in raw_events:
+        if isinstance(raw, dict) and raw.get(kind_key) == chroma.FOG_EVENT:
+            data = raw.get(data_key)
+            track = data.get("_track") if isinstance(data, dict) else None
+            if fog is not None:
+                raise ValueError("more than one Chroma AssignFogTrack")
+            if not isinstance(track, str) or not 1 <= len(track) <= MAX_TRACK_NAME:
+                raise ValueError("invalid Chroma AssignFogTrack track")
+            beat = float(chroma._number(raw.get(time_key, 0), "Chroma custom event time"))
+            fog = dict(name=track, time=max(0.0, float(seconds(beat))))
+    if fog is not None and fog["name"] not in index:
+        names.append(fog["name"])
+        index[fog["name"]] = len(names) - 1
+        if len(names) > MAX_TRACKS:
+            raise ValueError("too many Chroma tracks")
+    all_props = chroma.ANIM_PROPERTIES + chroma.FOG_PROPERTIES
     events = []
     for raw in raw_events:
+        if isinstance(raw, dict) and raw.get(kind_key) == chroma.FOG_EVENT:
+            continue
         data = raw.get(data_key) if isinstance(raw, dict) else None
         if not isinstance(data, dict):
             raise ValueError("invalid Chroma custom event")
@@ -126,7 +150,12 @@ def animations(chart, seconds, entries):
         tracks = [tracks] if isinstance(tracks, str) else tracks
         if not isinstance(tracks, list) or not tracks or any(not isinstance(t, str) for t in tracks):
             raise ValueError("invalid Chroma custom event track")
-        props = [(p, data[prefix + name]) for p, name in enumerate(chroma.ANIM_PROPERTIES) if prefix + name in data]
+        props = [(p, data[prefix + name]) for p, name in enumerate(all_props) if prefix + name in data]
+        fog_props = any(p >= FOG_FIRST for p, _ in props)
+        if fog_props and (fog is None or any(t != fog["name"] for t in tracks)):
+            raise ValueError("Chroma fog properties outside the AssignFogTrack track")
+        if fog is not None and fog["name"] in tracks and any(p < FOG_FIRST for p, _ in props):
+            raise ValueError("Chroma transform animation on the fog track")
         if not props:
             raise ValueError("Chroma AnimateTrack without a property")
         duration_beats = float(chroma._number(data.get(prefix + "duration", 0), "Chroma custom event duration"))
@@ -139,7 +168,7 @@ def animations(chart, seconds, entries):
         start = float(seconds(beat))
         # Heck: 60 * duration / current BPM (the BPM in force from this beat on).
         duration = duration_beats * (float(seconds(beat + 1e-3)) - start) * 1000.0
-        parsed = [(p, _points(value, p, legacy, definitions, "AnimateTrack." + chroma.ANIM_PROPERTIES[p]))
+        parsed = [(p, _points(value, p, legacy, definitions, "AnimateTrack." + all_props[p]))
                   for p, value in props]
         for name in tracks:
             if name not in index:
@@ -157,16 +186,18 @@ def animations(chart, seconds, entries):
         kept = []
         for entry in entries:
             entry.pop("tracks", None)
-            if len(entry) > 2:
+            if len(entry) > 2 or "geometry" in entry:
                 kept.append(entry)
         entries[:] = kept
-        return dict(tracks=[], events=[])
+        return dict(tracks=[], events=[], fog=None)
     for entry in entries:
         if "tracks" in entry:
             entry["tracks"] = [index[n] for n in entry["tracks"]]
     if max_concurrent(events, entries) > MAX_CONCURRENT:
         raise ValueError("too many simultaneous Chroma animations")
-    return dict(tracks=names, events=events)
+    has_fog = fog is not None and any(e["prop"] >= FOG_FIRST for e in events)
+    return dict(tracks=names, events=events,
+                fog=dict(track=index[fog["name"]], time=fog["time"]) if has_fog else None)
 
 
 def max_concurrent(events, entries):
@@ -178,6 +209,8 @@ def max_concurrent(events, entries):
             weight[track] = weight.get(track, 0) + 1
     marks, nxt = [], {}
     for e in reversed(events):  # events are sorted by time
+        if e["prop"] >= FOG_FIRST:
+            continue  # fog writes a few fields, not objects
         key = (e["track"], e["prop"])
         if not e["instant"]:
             end = e["time"] + e["duration"] * (e["repeat"] + 1)

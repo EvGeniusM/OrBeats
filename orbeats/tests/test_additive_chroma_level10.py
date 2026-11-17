@@ -292,7 +292,7 @@ def test_max_concurrent_weights_by_entries_and_respects_interruption():
 def test_tracks_without_events_are_dropped_from_entries():
     env = [{"id": "X", "lookupMethod": "Exact", "track": "a"}, {"id": "Y", "lookupMethod": "Exact", "track": "a", "active": False}]
     entries, out = run(chart3([], env))
-    assert out == dict(tracks=[], events=[]) and entries == [dict(method=1, id="Y", active=False)]
+    assert out == dict(tracks=[], events=[], fog=None) and entries == [dict(method=1, id="Y", active=False)]
 
 
 def test_too_many_simultaneous_animations_are_refused():

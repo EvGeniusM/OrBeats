@@ -407,8 +407,11 @@ def _env_vector(value, what, scale=1.0):
     return out
 
 
-def environment(chart, level=4):
-    """Validated level-4/5 entries of the chart's environment list, in file order (may be empty)."""
+def environment(chart, level=4, materials=None):
+    """Validated level-4/5 entries of the chart's environment list, in file order (may be empty).
+
+    Level 11: an entry with geometry has `geometry=dict(type, material, collision)` instead of
+    `method`/`id`; `materials` (a list) receives the material table its numbers index."""
     legacy = is_v2(chart)
     value = _custom(chart, legacy).get("_environment" if legacy else "environment")
     if value is None:
@@ -417,19 +420,30 @@ def environment(chart, level=4):
         raise ValueError("invalid Chroma environment list")
     prefix = "_" if legacy else ""
     out = []
+    named, table = None, (materials if materials is not None else [])
+    geometries = 0
     for entry in value:
         if not isinstance(entry, dict):
             raise ValueError("invalid Chroma environment entry")
         if _environment_keys([entry], legacy, level):
             raise ValueError("unsupported Chroma environment keys")
-        ident, method = entry.get(prefix + "id"), entry.get(prefix + "lookupMethod")
-        if not isinstance(ident, str) or not 1 <= len(ident) <= MAX_ENV_ID or any(not 0x20 <= ord(c) <= 0x7E for c in ident):
-            raise ValueError("invalid Chroma environment id")
-        if method not in LOOKUP_METHODS:
-            raise ValueError("invalid Chroma environment lookupMethod")
-        if method == "Regex":
-            additive_chroma_regex.check(ident)
-        record = dict(method=LOOKUP_METHODS.index(method), id=ident)
+        if level >= 11 and prefix + "geometry" in entry:
+            if named is None:
+                named = _named_materials(chart, legacy, level)
+            geometries += 1
+            if geometries > MAX_GEOMETRY:
+                raise ValueError("too many Chroma geometry objects")
+            record = dict(geometry=_geometry(entry[prefix + "geometry"], legacy, level, named, table))
+        else:
+            ident, method = entry.get(prefix + "id"), entry.get(prefix + "lookupMethod")
+            if (not isinstance(ident, str) or not 1 <= len(ident) <= MAX_ENV_ID
+                    or any(not 0x20 <= ord(c) <= 0x7E for c in ident)):
+                raise ValueError("invalid Chroma environment id")
+            if method not in LOOKUP_METHODS:
+                raise ValueError("invalid Chroma environment lookupMethod")
+            if method == "Regex":
+                additive_chroma_regex.check(ident)
+            record = dict(method=LOOKUP_METHODS.index(method), id=ident)
         active = entry.get(prefix + "active")
         if active is not None:
             if type(active) is not bool:
@@ -467,10 +481,55 @@ def environment(chart, level=4):
             record["tracks"] = additive_chroma_anim.entry_tracks(entry[prefix + "track"])
         elif level >= 10 and prefix + "track" in entry:
             raise ValueError("invalid Chroma environment track")
-        if len(record) == 2:
+        if len(record) == 2 and "geometry" not in record:
             continue  # nothing to change (e.g. only a no-op component)
         out.append(record)
     return out
+
+
+def _named_materials(chart, legacy, level):
+    raw = _custom(chart, legacy).get("_materials" if legacy else "materials")
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError("invalid Chroma materials")
+    return {name: _material(body, legacy, level) for name, body in raw.items()}
+
+
+def _material(body, legacy, level):
+    if not isinstance(body, dict) or _material_keys(body, legacy, ""):
+        raise ValueError("unsupported Chroma material")
+    raw = body.get("_color" if legacy else "color")
+    rgba = None if raw is None else tuple(color(raw, MAX_COLOR_V10 if level >= 10 else MAX_COLOR))
+    return dict(preset=MATERIAL_PRESETS.index(body["_shader" if legacy else "shader"]), color=rgba)
+
+
+def _geometry(body, legacy, level, named, table):
+    """One geometry object -> dict(type, material, collision); appends new materials to `table`."""
+    prefix = "_" if legacy else ""
+    if not isinstance(body, dict):
+        raise ValueError("invalid Chroma geometry")
+    material = body.get(prefix + "material")
+    if isinstance(material, str):
+        if material not in named:
+            raise ValueError("unknown Chroma material " + repr(material))
+        key = ("name", material)
+    elif isinstance(material, dict):
+        key = ("inline", len(table))  # Chroma: an inline material is its own material
+    else:
+        raise ValueError("invalid Chroma geometry material")
+    keys = [k for k, _ in table]
+    if key in keys:
+        number = keys.index(key)
+    else:
+        if len(table) >= MAX_MATERIALS:
+            raise ValueError("too many Chroma materials")
+        table.append((key, named[material] if key[0] == "name" else _material(material, legacy, level)))
+        number = len(table) - 1
+    collision = body.get(prefix + "collision", False)
+    if type(collision) is not bool:
+        raise ValueError("invalid Chroma geometry collision")
+    return dict(type=GEOMETRY_TYPES.index(body[prefix + "type"]), material=number, collision=collision)
 
 
 def _light_values(key, kind):
@@ -752,7 +811,8 @@ def extract(chart, seconds, level=1, scene=None):
             walls.append(dict(time=start, x=x, y=y, w=w, h=h, duration=end - start, rgba=color(custom[key], limit)))
     notes.sort(key=lambda v: v["time"])
     walls.sort(key=lambda v: v["time"])
-    entries = environment(chart, level) if level >= 4 else []
+    material_table = []
+    entries = environment(chart, level, material_table) if level >= 4 else []
     animation = None
     if level >= 10:
         import additive_chroma_anim
@@ -771,6 +831,8 @@ def extract(chart, seconds, level=1, scene=None):
         ]
     if entries:
         out["environment"] = entries  # the importer wraps it with the environment name
+    if material_table:
+        out["materials"] = [m for _, m in material_table]  # level 11: indexed by geometry["material"]
     if animation and animation["events"]:
         out["animation"] = animation  # level 10: tracks of `entries` index animation["tracks"]
     return out
