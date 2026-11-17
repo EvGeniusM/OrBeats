@@ -578,8 +578,106 @@ static void left_handed() {
     assert(chroma_claim_note(c, 1.0f, chroma_map_note_x(2, true), 0, chroma_map_color(1, true), 0)->rgba[0] == 0.1f);
     chroma_free(c, released);
 }
+// ── v8 (level 10): environment tracks and AnimateTrack keyframes ─────────────
+struct Anim8 {
+    unsigned tracks = 2, entry0_n = 1, entry0_track = 0, entry1_n = 2, events = 2, track0 = 0, prop0 = 0, flags0 = 0, ease0 = 1, points0 = 2;
+    unsigned point_ease1 = 5, track1 = 1, prop1 = 2, flags1 = 1, points1 = 1, repeat0 = 1;
+    float time0 = 0.5f, time1 = 1.0f, duration0 = 2.0f, duration1 = 0.0f, t0 = 0.0f, t1 = 1.0f, quat_w = 0.70710678f, x1 = 1.0f;
+    bool extra = false;
+};
+// Entries: 0 Exact "a" scale [0, 0, 0] on track 0; 1 Exact "b" with tracks [1, 0] only (fields 0, ext 0).
+static void eight_entries(Bytes& p) {
+    u8(p, kEnvExact); u16(p, 1); p.push_back('a'); u8(p, kEnvScale); u8(p, 0); real(p, 0); real(p, 0); real(p, 0);
+    u8(p, kEnvExact); u16(p, 1); p.push_back('b'); u8(p, 0); u8(p, 0);
+}
+static void one_scaled(Bytes& p) { u8(p, kEnvExact); u16(p, 1); p.push_back('a'); u8(p, kEnvScale); u8(p, 0); real(p, 1); real(p, 1); real(p, 1); }
+static Bytes eight_chart(const Anim8& k) {
+    Bytes p = env_chart("BTSEnvironment", 2, eight_entries); u8(p, 0);   // no light-key table
+    u16(p, k.tracks);
+    u8(p, k.entry0_n); for (unsigned i = 0; i < k.entry0_n; ++i) u16(p, k.entry0_track);
+    u8(p, k.entry1_n); if (k.entry1_n) { u16(p, 1); for (unsigned i = 1; i < k.entry1_n; ++i) u16(p, 0); }
+    u32(p, k.events);
+    if (k.events >= 1) {   // 0.5 s track 0 position over 2 s, repeat 1: (0, [0, 0, 0]) -> (1, [1, 2, 3], easing 5)
+        real(p, k.time0); u16(p, k.track0); u8(p, k.prop0); u8(p, k.flags0); real(p, k.duration0); u32(p, k.repeat0); u8(p, k.ease0); u16(p, k.points0);
+        if (k.points0 >= 1) { real(p, k.t0); real(p, 0); real(p, 0); real(p, 0); u8(p, 1); }
+        if (k.points0 >= 2) { real(p, k.t1); real(p, k.x1); real(p, 2); real(p, 3); u8(p, k.point_ease1); }
+    }
+    if (k.events >= 2) {   // 1.0 s track 1 rotation, instant: (0, quaternion (0, 0, 0.7071, w))
+        real(p, k.time1); u16(p, k.track1); u8(p, k.prop1); u8(p, k.flags1); real(p, k.duration1); u32(p, 0); u8(p, 1); u16(p, k.points1);
+        for (unsigned i = 0; i < k.points1; ++i) { real(p, 0); real(p, 0); real(p, 0); real(p, 0.70710678f); real(p, k.quat_w); u8(p, 1); }
+    }
+    if (k.extra) u8(p, 0);
+    return p;
+}
+static void refused8(const Anim8& k, const char* why) {
+    ChromaChart z; if (decode(seal(eight_chart(k), '8'), z) != ChromaInvalid) { fprintf(stderr, "accepted v8: %s\n", why); abort(); }
+    assert(zeroed(z) && live == 0);
+}
+static void v8() {
+    Anim8 good8; ChromaChart c; Bytes file = seal(eight_chart(good8), '8');
+    assert(decode(file, c) == ChromaLoaded && c.env_count == 2 && c.track_total == 2 && c.anim_count == 2 && c.point_count == 3);
+    assert(c.env[0].track_count == 1 && c.env[0].tracks[0] == 0 && c.env[1].track_count == 2 && c.env[1].tracks[0] == 1 && c.env[1].tracks[1] == 0);
+    assert(!c.env[1].fields && !c.env[1].ext);
+    const ChromaAnimEvent& a = c.anim[0];
+    assert(a.time == 0.5f && a.duration == 2.0f && a.repeat == 1 && a.first_point == 0 && a.point_count == 2 && a.track == 0 && a.prop == 0 && !a.flags && a.easing == 1);
+    assert(c.points[1].t == 1.0f && c.points[1].v[0] == 1 && c.points[1].v[2] == 3 && c.points[1].easing == 5 && c.points[0].easing == 1);
+    const ChromaAnimEvent& b = c.anim[1];
+    assert(b.first_point == 2 && b.point_count == 1 && b.prop == 2 && b.flags == 1 && b.track == 1 && fabsf(c.points[2].v[3] - 0.70710678f) < 1e-6f);
+    chroma_free(c, released); assert(live == 0);
+    { Anim8 k; k.events = 0; k.tracks = 0; k.entry0_n = 0; k.entry1_n = 0; Bytes p = eight_chart(k);   // no animation: entry "b" changes nothing
+      ChromaChart z; assert(decode(seal(p, '8'), z) == ChromaInvalid); }
+    { Bytes p = env_chart("BTSEnvironment", 1, one_scaled); u8(p, 0); u16(p, 0); u8(p, 0); u32(p, 0);   // plain v8 chart
+      ChromaChart z; assert(decode(seal(p, '8'), z) == ChromaLoaded && !z.anim_count && !z.track_total); chroma_free(z, released); }
+    { Anim8 k; k.track0 = 2; refused8(k, "track >= track_total"); }
+    { Anim8 k; k.entry0_track = 2; refused8(k, "entry track >= track_total"); }
+    { Anim8 k; k.entry0_n = 9; refused8(k, "nine tracks on an entry"); }
+    { Anim8 k; k.entry1_n = 0; refused8(k, "entry without fields, ext or tracks"); }
+    { Anim8 k; k.tracks = 0; refused8(k, "events without tracks"); }
+    { Anim8 k; k.tracks = 4097; refused8(k, "4097 tracks"); }
+    { Anim8 k; k.prop0 = 5; refused8(k, "prop 5"); }
+    { Anim8 k; k.flags0 = 2; refused8(k, "flags 2"); }
+    { Anim8 k; k.t0 = 0.6f; k.t1 = 0.5f; refused8(k, "t decreases"); }
+    { Anim8 k; k.t1 = 1.5f; refused8(k, "t > 1"); }
+    { Anim8 k; k.ease0 = 0; refused8(k, "easing 0"); }
+    { Anim8 k; k.ease0 = 32; refused8(k, "easing 32"); }
+    { Anim8 k; k.point_ease1 = 32; refused8(k, "point easing 32"); }
+    { Anim8 k; k.point_ease1 = 0; refused8(k, "point easing 0"); }
+    { Anim8 k; k.points0 = 0; refused8(k, "no points"); }
+    { Anim8 k; k.points1 = 1025; refused8(k, "1025 points"); }
+    { Anim8 k; k.extra = true; refused8(k, "extra byte"); }
+    { Anim8 k; k.time1 = 0.25f; refused8(k, "events go back in time"); }
+    { Anim8 k; k.time0 = -1.0f; refused8(k, "negative time"); }
+    { Anim8 k; k.duration0 = 0.0f; refused8(k, "zero duration without instant"); }
+    { Anim8 k; k.duration0 = 4000.0f; refused8(k, "duration > 3600"); }
+    { Anim8 k; k.quat_w = 0.5f; refused8(k, "not a unit quaternion"); }
+    { Anim8 k; k.x1 = NAN; refused8(k, "NaN value"); }
+    { Anim8 k; k.x1 = 2e5f; refused8(k, "value out of range"); }
+    { Anim8 k; k.events = 20001; refused8(k, "20001 events"); }
+    { ChromaChart z; assert(decode(seal(eight_chart(good8), '7'), z) == ChromaInvalid); }   // a v7 reader has no animation block
+    { Bytes nine = file; nine[7] = '9'; ChromaChart z; assert(decode(nine, z) == ChromaInvalid); }
+    for (int k = 0; k < kChromaCounts; ++k) { calls = 0; fail_at = k; ChromaChart z; assert(decode(file, z) == ChromaInvalid && zeroed(z) && live == 0); }
+    fail_at = -1;
+}
+// The level-10 reference written by tests/chroma_reference.py::reference_sidecar_v8.
+static void reference_v8(const char* path) {
+    FILE* fp = fopen(path, "rb"); assert(fp); Bytes file(1 << 16); size_t n = fread(file.data(), 1, file.size(), fp); fclose(fp); assert(n && n < file.size()); file.resize(n);
+    ChromaChart c; assert(decode(file, c, 0, 4) == ChromaLoaded && !strcmp(c.env_name, "BTSEnvironment") && c.env_count == 2);
+    assert(c.env[0].fields == kEnvScale && c.env[0].track_count == 1 && c.env[0].tracks[0] == 0);
+    assert(!c.env[1].fields && !c.env[1].ext && c.env[1].track_count == 2 && c.env[1].tracks[0] == 1 && c.env[1].tracks[1] == 0);
+    assert(c.event_count == 1 && c.events[0].rgba[3] == 20.0f);   // colour above 16: BSDACHR8 only
+    assert(c.track_total == 2 && c.anim_count == 3 && c.point_count == 6);
+    const ChromaAnimEvent& p = c.anim[0];   // logo position, instant at 0 (beat -1 clamped)
+    assert(p.time == 0 && p.track == 0 && p.prop == 0 && p.flags == 1 && p.point_count == 1 && c.points[p.first_point].v[1] == 1 && c.points[p.first_point].v[2] == 2);
+    const ChromaAnimEvent& r = c.anim[1];   // logo rotation over 2 s, easeInQuad
+    assert(r.time == 0.5f && r.prop == 2 && fabsf(r.duration - 2.0f) < 1e-4f && r.easing == 5 && r.point_count == 2);
+    const ChromaAnimPoint& q = c.points[r.first_point + 1];
+    assert(q.t == 1.0f && q.easing == 9 && fabsf(q.v[1] - 0.70710678f) < 1e-6f && fabsf(q.v[3] - 0.70710678f) < 1e-6f && c.points[r.first_point].v[3] == 1.0f);
+    const ChromaAnimEvent& s = c.anim[2];   // glow scale over 1 s, repeat 2
+    assert(s.time == 1.0f && s.track == 1 && s.prop == 4 && s.repeat == 2 && s.point_count == 3 && c.points[s.first_point + 1].easing == 25 && c.points[s.first_point + 1].v[0] == 2);
+    chroma_free(c, released);
+}
 int main(int argc, char** argv) {
-    accepts(); refuses(); v2(); v3(); v4(); v5(); v6(); v7(); bombs_set(); spawn_effect(); left_handed(); assert(live == 0);
+    accepts(); refuses(); v2(); v3(); v4(); v5(); v6(); v7(); v8(); bombs_set(); spawn_effect(); left_handed(); assert(live == 0);
     if (argc > 1) reference(argv[1]);
     if (argc > 2) reference_v2(argv[2]);
     if (argc > 3) reference_v3(argv[3]);
@@ -587,6 +685,7 @@ int main(int argc, char** argv) {
     if (argc > 5) reference_v5(argv[5]);
     if (argc > 6) reference_v6(argv[6]);
     if (argc > 7) reference_v7(argv[7]);
+    if (argc > 8) reference_v8(argv[8]);
     puts("chroma sidecar decoder ok");
     return 0;
 }
