@@ -1,3 +1,22 @@
+## 0.5403-orb.19 — Vivify left out with a note; default per-object NJS, unreleased
+
+- Owner decision: a map that requires or suggests Vivify installs without it.
+  `Vivify` in `_requirements`/`_suggestions` (alone or next to a Chroma entry the
+  Chroma check accepts), Info `_assetBundle` (platform checksums) and Vivify custom
+  events (`SetMaterialProperty`, `SetGlobalProperty`, `Blit`, `CreateCamera`,
+  `CreateScreenTexture`, `InstantiatePrefab`, `DestroyObject`, `SetAnimatorProperty`,
+  `SetCameraProperty`, `AssignObjectPrefab`, `SetRenderingSettings`,
+  `DeclareCullingTexture`, `DeclareRenderTexture`, `DestroyTexture`) are left out and
+  reported once: "Vivify ignored: its prefabs, materials and post-processing are not
+  shown on PS4". Vivify next to Noodle or another mod, a lower-case `vivify` and a
+  malformed `_assetBundle` are still refused. The `.vivify` bundles are never copied.
+- `noteJumpMovementSpeed`/`noteJumpStartBeatOffset` (V2 with `_`) on notes, bombs,
+  walls, arcs and chains equal to the difficulty's Info values are dropped; other
+  values are still refused (Noodle).
+- BeatSaver 475ef Stained, Brutal Calamity now installs its Standard (CC) and
+  NoArrows (NC) sets with Chroma note colours; before only the mod-free Lawless set
+  could be installed as the vanilla part.
+
 ## 0.5403-orb.18 — Cinema suggestion no longer refuses a map, unreleased
 
 - `_suggestions` in Info.dat or a difficulty may list `Cinema` (alone, or next to

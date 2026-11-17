@@ -174,6 +174,53 @@ def descriptive(key, value):
     return None
 
 
+CINEMA_NOTE = 'Cinema suggestion ignored: the video is not shown on PS4'
+VIVIFY_NOTE = 'Vivify ignored: its prefabs, materials and post-processing are not shown on PS4'
+# Vivify custom events (Vivify README); they only drive the asset bundle, never notes or lights.
+VIVIFY_EVENTS = frozenset(('SetMaterialProperty', 'SetGlobalProperty', 'Blit', 'CreateCamera', 'CreateScreenTexture',
+                           'InstantiatePrefab', 'DestroyObject', 'SetAnimatorProperty', 'SetCameraProperty',
+                           'AssignObjectPrefab', 'SetRenderingSettings', 'DeclareCullingTexture', 'DeclareRenderTexture',
+                           'DestroyTexture'))
+NJS_KEYS = (('noteJumpMovementSpeed', '_noteJumpMovementSpeed'), ('noteJumpStartBeatOffset', '_noteJumpStartBeatOffset'))
+
+
+def _note(notes, line):
+    if notes is not None and line not in notes:
+        notes.append(line)
+
+
+def noop_custom(chart, diff, notes=None):
+    """Removes, in place, custom data that changes nothing on PS4: Vivify events (noted) and a per-object
+    NJS / start offset equal to the difficulty's own (ReMapper writes them on every object)."""
+    if not isinstance(chart, dict):
+        return chart
+    legacy = '_version' in chart and 'version' not in chart
+    top = chart.get('_customData' if legacy else 'customData')
+    events_key, type_key = ('_customEvents', '_type') if legacy else ('customEvents', 't')
+    if isinstance(top, dict) and isinstance(top.get(events_key), list):
+        kept = [e for e in top[events_key] if not (isinstance(e, dict) and e.get(type_key) in VIVIFY_EVENTS)]
+        if len(kept) != len(top[events_key]):
+            _note(notes, VIVIFY_NOTE)
+            if kept: top[events_key] = kept
+            else: del top[events_key]
+    defaults = [(key, diff.get(info_key)) for key, info_key in NJS_KEYS]
+    defaults = [(('_' + key) if legacy else key, value) for key, value in defaults
+                if type(value) in (int, float) and math.isfinite(value)]
+    lists = ('_notes', '_obstacles', '_sliders') if legacy else ('colorNotes', 'bombNotes', 'obstacles', 'sliders', 'burstSliders')
+    custom_key = '_customData' if legacy else 'customData'
+    for name in lists:
+        for item in chart.get(name) or ():
+            custom = item.get(custom_key) if isinstance(item, dict) else None
+            if not isinstance(custom, dict):
+                continue
+            for key, value in defaults:
+                if key in custom and type(custom[key]) in (int, float) and custom[key] == value:
+                    del custom[key]
+            if not custom:
+                del item[custom_key]
+    return chart
+
+
 def cosmetic_only(custom, allowed, chroma_ok=False, notes=None):
     empty_lists = {'_requirements', '_suggestions'}
     empty_strings = {'_customEnvironment', '_customEnvironmentHash'}
@@ -196,13 +243,19 @@ def cosmetic_only(custom, allowed, chroma_ok=False, notes=None):
             continue
         if key in empty_lists and value == []:
             continue
-        if key == '_suggestions' and isinstance(value, list) and 'Cinema' in value:
-            # Cinema only plays a video behind the map; without it (PC without the mod, PS4) the map plays the same.
-            rest = [item for item in value if item != 'Cinema']
-            if not rest or (chroma_ok and all(item == 'Chroma' for item in rest)):
-                line = 'Cinema suggestion ignored: the video is not shown on PS4'
-                if notes is not None and line not in notes:
-                    notes.append(line)
+        if key == '_assetBundle' and isinstance(value, dict) and value and all(
+                isinstance(k, str) and type(v) is int for k, v in value.items()):
+            _note(notes, VIVIFY_NOTE)  # Vivify bundle checksums per platform; the bundles are never installed
+            continue
+        if key in ('_requirements', '_suggestions') and isinstance(value, list):
+            # Cinema (suggestion only) plays a video behind the map; Vivify (owner decision 2026-11-18) adds
+            # prefabs/materials/post-processing. Both are left out with a note; the notes and lights still play.
+            optional = {'Cinema': CINEMA_NOTE, 'Vivify': VIVIFY_NOTE} if key == '_suggestions' else {'Vivify': VIVIFY_NOTE}
+            found = [item for item in value if item in optional]
+            rest = [item for item in value if item not in optional]
+            if found and (not rest or (chroma_ok and all(item == 'Chroma' for item in rest))):
+                for item in found:
+                    _note(notes, optional[item])
                 continue
         if (chroma_ok and key in ('_requirements', '_suggestions') and isinstance(value, list) and value
                 and all(item == 'Chroma' for item in value)):
@@ -263,7 +316,7 @@ def import_song(source, output, ffmpeg='ffmpeg', chroma=False):
             if group.get('_beatmapCharacteristicName') in SKIPPED_MODES:
                 continue  # left out below; its data never reaches the console
             for diff in group.get('_difficultyBeatmaps', []):
-                probe = json.loads(prepare.local_file(source, diff['_beatmapFilename']).read_text(encoding='utf-8-sig'))
+                probe = noop_custom(json.loads(prepare.local_file(source, diff['_beatmapFilename']).read_text(encoding='utf-8-sig')), diff, notes)
                 if not (str(probe.get('_version', '')).startswith('2.') or str(probe.get('version', '')).startswith('3.')):
                     chroma_ok = False
                     continue
@@ -276,7 +329,7 @@ def import_song(source, output, ffmpeg='ffmpeg', chroma=False):
         if group.get('_beatmapCharacteristicName') in SKIPPED_MODES:
             continue
         for diff in group.get('_difficultyBeatmaps', []):
-            probe = json.loads(prepare.local_file(source, diff['_beatmapFilename']).read_text(encoding='utf-8-sig'))
+            probe = noop_custom(json.loads(prepare.local_file(source, diff['_beatmapFilename']).read_text(encoding='utf-8-sig')), diff, notes)
             if str(probe.get('_version', '')).startswith('2.') and group.get('_beatmapCharacteristicName') in ('90Degree','360Degree') and any(e.get('_type') in (14,15) for e in probe.get('_events',[])):
                 force_native_v3 = preserve_v3 = True
             if str(probe.get('version', '')).startswith('3.'):
@@ -306,7 +359,7 @@ def import_song(source, output, ffmpeg='ffmpeg', chroma=False):
                 label = d['_difficulty']; name = map_key(mode, label)
                 if name in seen: raise ValueError('unknown/duplicate difficulty')
                 seen.add(name)
-                raw = json.loads(prepare.local_file(source, d['_beatmapFilename']).read_text(encoding='utf-8-sig'))
+                raw = noop_custom(json.loads(prepare.local_file(source, d['_beatmapFilename']).read_text(encoding='utf-8-sig')), d, notes)
                 if isinstance(raw, dict) and not any(raw.get(k) for k in ('colorNotes', 'bombNotes', 'obstacles', 'sliders', 'burstSliders', '_notes', '_obstacles')):
                     # Same outcome as the check after conversion, but before the native path
                     # refuses an empty chart (BeatSaver 34aa3: a lights-only Easy next to chains).

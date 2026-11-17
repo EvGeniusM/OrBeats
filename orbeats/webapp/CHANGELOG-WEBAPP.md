@@ -1,3 +1,10 @@
+## 0.7.40-orb.23 — Vivify maps are checked, not refused, unreleased
+
+- BeatSaver's `vivify` flag no longer marks a map "Not compatible": it shows
+  "Needs validation" with the note that Vivify prefabs, materials and
+  post-processing are not shown on PS4 (pipeline 0.5403-orb.19). Noodle or
+  Mapping Extensions next to it still refuse.
+
 ## 0.7.40-orb.22 — Cinema maps are checked, not refused, unreleased
 
 - BeatSaver's `cinema` flag no longer marks a map "Not compatible": it shows

@@ -345,3 +345,62 @@ def test_cinema_suggestion_next_to_supported_chroma_is_ignored():
 def test_cinema_does_not_admit_other_mod_metadata(custom, chroma_ok):
     with pytest.raises(ValueError, match='custom metadata'):
         imp.cosmetic_only(custom, set(), chroma_ok=chroma_ok)
+
+
+VIVIFY_NOTE = 'Vivify ignored: its prefabs, materials and post-processing are not shown on PS4'
+
+
+@pytest.mark.parametrize('custom,chroma_ok', [
+    ({'_requirements': ['Vivify']}, False),
+    ({'_requirements': ['Vivify'], '_suggestions': ['Chroma']}, True),   # BeatSaver 475ef
+    ({'_requirements': ['Chroma', 'Vivify']}, True),
+    ({'_suggestions': ['Vivify', 'Cinema']}, False),
+])
+def test_vivify_is_ignored_with_a_note(custom, chroma_ok):
+    notes = []
+    imp.cosmetic_only(custom, set(), chroma_ok=chroma_ok, notes=notes)
+    assert VIVIFY_NOTE in notes
+
+
+@pytest.mark.parametrize('custom,chroma_ok', [
+    ({'_requirements': ['Vivify', 'Noodle Extensions']}, False),
+    ({'_requirements': ['Vivify', 'Chroma']}, False),
+    ({'_requirements': ['vivify']}, False),
+    ({'_assetBundle': {'_windows2021': 'x'}}, False),
+    ({'_assetBundle': []}, False),
+])
+def test_vivify_does_not_admit_other_metadata(custom, chroma_ok):
+    with pytest.raises(ValueError, match='custom metadata'):
+        imp.cosmetic_only(custom, set(), chroma_ok=chroma_ok)
+
+
+def test_info_asset_bundle_checksums_are_ignored_with_a_note():
+    notes = []
+    imp.cosmetic_only({'_assetBundle': {'_windows2019': 3981116311, '_android2021': 939342534}}, set(), notes=notes)
+    assert notes == [VIVIFY_NOTE]
+
+
+def test_noop_custom_drops_vivify_events_and_default_njs():
+    chart = {'version': '3.2.0',
+             'colorNotes': [{'b': 1, 'customData': {'noteJumpMovementSpeed': 18, 'noteJumpStartBeatOffset': -0.5, 'color': [1, 0, 0, 1]}}],
+             'bombNotes': [{'b': 2, 'customData': {'noteJumpMovementSpeed': 18, 'noteJumpStartBeatOffset': -0.5}}],
+             'customData': {'customEvents': [{'b': 54, 't': 'InstantiatePrefab', 'd': {'asset': 'a', 'id': 'x'}},
+                                             {'b': 75, 't': 'DestroyObject', 'd': {'id': 'x'}}]}}
+    notes = []
+    imp.noop_custom(chart, {'_noteJumpMovementSpeed': 18, '_noteJumpStartBeatOffset': -0.5}, notes)
+    assert chart['colorNotes'][0]['customData'] == {'color': [1, 0, 0, 1]}
+    assert 'customData' not in chart['bombNotes'][0]
+    assert 'customEvents' not in chart['customData']
+    assert notes == [VIVIFY_NOTE]
+
+
+def test_noop_custom_keeps_other_events_and_a_different_njs():
+    chart = {'_version': '2.2.0',
+             '_notes': [{'_time': 1, '_customData': {'_noteJumpMovementSpeed': 20}}],
+             '_customData': {'_customEvents': [{'_time': 1, '_type': 'AnimateTrack', '_data': {}},
+                                               {'_time': 2, '_type': 'SetMaterialProperty', '_data': {}}]}}
+    notes = []
+    imp.noop_custom(chart, {'_noteJumpMovementSpeed': 18, '_noteJumpStartBeatOffset': 0}, notes)
+    assert chart['_notes'][0]['_customData'] == {'_noteJumpMovementSpeed': 20}   # Noodle: still refused later
+    assert [e['_type'] for e in chart['_customData']['_customEvents']] == ['AnimateTrack']
+    assert notes == [VIVIFY_NOTE]

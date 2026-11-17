@@ -83,6 +83,15 @@ rotation events have their own native preservation path.
   a supported Chroma suggestion) is ignored and reported, because Cinema only plays
   a video behind the map and PC without the mod plays the map the same (pipeline
   0.5403-orb.18). No video is shown on PS4. A Cinema *requirement* is still refused.
+- Exception (owner decision 2026-11-18): Vivify in `_requirements`/`_suggestions`
+  (alone, or next to a supported Chroma), the Info `_assetBundle` checksums and
+  Vivify custom events (`InstantiatePrefab`, `DestroyObject`, `SetMaterialProperty`,
+  `Blit`, …) are left out and reported as "Vivify ignored: its prefabs, materials
+  and post-processing are not shown on PS4" (pipeline 0.5403-orb.19). Notes,
+  lights and Chroma still play. Vivify next to Noodle or another mod is refused.
+- A per-object `noteJumpMovementSpeed` / `noteJumpStartBeatOffset` equal to the
+  difficulty's own NJS / offset changes nothing and is dropped (ReMapper writes it
+  on every object); a different value is still refused.
 - Chroma is supported only at level 1, and only with a plugin that declares
   `ORB_CHROMA_V1` (plugin 0.8083 candidate, pipeline 0.5400-orb.2; colours partly
   verified on PS4). Accepted keys: `color`/`_color` on basic light events, colour notes,

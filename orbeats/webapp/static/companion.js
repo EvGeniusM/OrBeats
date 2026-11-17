@@ -238,7 +238,7 @@ function compatibility(map) {
 	if (wallBlockers.length) return {status: "unsupported", label: "Not compatible", reason: wallBlockers.join("; ")};
 	if (!Array.isArray(diffs) || !diffs.length) return {status: "unknown", label: "Needs validation", reason: "Chart metadata is missing. The archive will be validated before installation."};
 	const reasons = new Set(), leftOut = new Set();
-	let incomplete = false, vanilla = 0, chroma = false, cinema = false, installable = 0;
+	let incomplete = false, vanilla = 0, chroma = false, cinema = false, vivify = false, installable = 0;
 	const mods = {ne: "Noodle Extensions", me: "Mapping Extensions", chroma: "Chroma", cinema: "Cinema"};
 	for (const d of diffs) {
 		if (!d || typeof d !== "object") { incomplete = true; continue; }
@@ -258,8 +258,9 @@ function compatibility(map) {
 			else if (d[key] === true) blockers.add(label);
 			else if (d[key] !== false) partial = true;
 		}
-		// BeatSaver reports vivify as true or null; only true is a blocker.
-		if (d.vivify === true) blockers.add("Vivify");
+		// BeatSaver reports vivify as true or null. Vivify is left out with a note (owner decision 2026-11-18);
+		// the archive check still refuses Noodle and anything else next to it.
+		if (d.vivify === true) { vivify = true; partial = true; }
 		if (Array.isArray(d.requirements) && d.requirements.length) blockers.add("Declared mod requirements");
 		// A mod-free chart, counting a mod-free Lawless copy, can be offered alone.
 		if (skipped && d.characteristic !== "Lawless") continue;
@@ -269,6 +270,7 @@ function compatibility(map) {
 		if (partial) incomplete = true;
 	}
 	const leftOutNote = (cinema ? " Cinema video is not shown on PS4; a map that requires Cinema is refused when the archive is checked." : "") +
+		(vivify ? " Vivify prefabs, materials and post-processing are not shown on PS4; notes and lights play." : "") +
 		(leftOut.size ? ` Not installed: ${[...leftOut].join(", ")} (no notes, an older version, or Lawless, not supported yet).` : "");
 	// Nothing is installed by default; a mod-free Lawless set is still offered as the explicit vanilla part.
 	// Only when every readable chart was left out; malformed metadata stays "Needs validation" below.

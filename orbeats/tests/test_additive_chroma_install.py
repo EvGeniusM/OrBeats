@@ -175,6 +175,7 @@ JSON.stringify([compatibility(map([{...chart,chroma:true}])).status,
     result = subprocess.run([node, "-e", program, json.dumps(body)], capture_output=True, check=True, encoding="utf-8")
     lines = result.stdout.split()
     # Without ORB_CHROMA_V1 the flag still refuses; with it the archive decides ("unknown").
-    # Noodle and Vivify keep refusing either way; a vanilla chart is unaffected.
+    # Noodle keeps refusing either way; Vivify is left out with a note, so Chroma + Vivify is decided by
+    # the archive like Chroma alone; a vanilla chart is unaffected.
     assert lines == ['false', '["unsupported","unsupported","unsupported","likely"]',
-                     'true', '["unknown","unsupported","unsupported","likely"]']
+                     'true', '["unknown","unsupported","unknown","likely"]']
