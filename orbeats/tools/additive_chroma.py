@@ -169,6 +169,20 @@ ANIM_EVENT_KEYS_V3 = frozenset({"track", "duration", "easing", "repeat", *ANIM_P
 ANIM_EVENT_KEYS_V2 = frozenset({"_track", "_duration", "_easing", *("_" + p for p in ANIM_PROPERTIES)})
 ANIM_EVENT = "AnimateTrack"
 FAKE_LISTS = frozenset({"fakeColorNotes", "fakeBombNotes", "fakeObstacles", "fakeBurstSliders"})
+# Level 11 (group C, C2): `Standard` materials, primitive geometry, V2 fog (`AssignFogTrack`).
+MATERIAL_KEYS_V2 = frozenset({"_shader", "_color"})
+MATERIAL_KEYS_V3 = frozenset({"shader", "color"})
+MATERIAL_PRESETS = ("Standard",)  # sidecar preset number
+GEOMETRY_KEYS_V2 = frozenset({"_type", "_material", "_collision"})
+GEOMETRY_KEYS_V3 = frozenset({"type", "material", "collision"})
+GEOMETRY_TYPES = ("Sphere", "Capsule", "Cylinder", "Cube", "Plane", "Quad")  # Unity PrimitiveType 0-5
+# Keys an entry with geometry may not carry (Chroma: geometry is created, not looked up).
+GEOMETRY_REFUSED_V2 = frozenset({"_id", "_lookupMethod", "_duplicate", "_lightID"})
+GEOMETRY_REFUSED_V3 = frozenset({"id", "lookupMethod", "duplicate", "components"})
+FOG_PROPERTIES = ("attenuation", "offset", "startY", "height")  # sidecar property 5-8
+FOG_EVENT = "AssignFogTrack"
+MAX_MATERIALS = 64
+MAX_GEOMETRY = 2000
 
 
 def is_v2(chart):
@@ -266,11 +280,15 @@ def unsupported_keys(chart, level=1):
         if key in ("_requirements", "_suggestions") and value == []:
             continue
         if level >= 10 and key == ("_customEvents" if legacy else "customEvents"):
-            found.update(_anim_keys(value, legacy))
+            found.update(_anim_keys(value, legacy, level))
             continue
         if level >= 10 and key == ("_pointDefinitions" if legacy else "pointDefinitions"):
             continue  # shape is checked by extract
         if level >= 10 and not legacy and key in FAKE_LISTS and value == []:
+            continue
+        if level >= 11 and key == ("_materials" if legacy else "materials"):
+            for name, body in value.items() if isinstance(value, dict) else ():
+                found.update(_material_keys(body, legacy, str(name)))
             continue
         found.add("chart." + key)
     if not legacy:
@@ -284,19 +302,58 @@ def unsupported_keys(chart, level=1):
     return sorted(found)
 
 
-def _anim_keys(value, legacy):
-    """Unsupported keys of a level-10 custom events list (shape errors are left to extract)."""
+def _anim_keys(value, legacy, level=10):
+    """Unsupported keys of a level-10/11 custom events list (shape errors are left to extract)."""
     kind_key, data_key = ("_type", "_data") if legacy else ("t", "d")
     allowed = ANIM_EVENT_KEYS_V2 if legacy else ANIM_EVENT_KEYS_V3
+    fog = legacy and level >= 11  # Heck: AssignFogTrack and fog properties are V2 only
+    if fog:
+        allowed = allowed | {"_" + p for p in FOG_PROPERTIES}
     found = set()
     for event in value if isinstance(value, list) else []:
         if not isinstance(event, dict):
             continue
-        if event.get(kind_key) != ANIM_EVENT:
-            found.add("customEvents." + str(event.get(kind_key)))
+        kind, data = event.get(kind_key), event.get(data_key)
+        keys = data if isinstance(data, dict) else ()
+        if fog and kind == FOG_EVENT:
+            found.update("customEvents." + k for k in keys if k != "_track")
             continue
-        data = event.get(data_key)
-        found.update("customEvents." + k for k in (data if isinstance(data, dict) else ()) if k not in allowed)
+        if kind != ANIM_EVENT:
+            found.add("customEvents." + str(kind))
+            continue
+        found.update("customEvents." + k for k in keys if k not in allowed)
+    return found
+
+
+def _material_keys(body, legacy, name):
+    """Unsupported keys of one level-11 material (`name` places them; shape errors are left to extract)."""
+    if not isinstance(body, dict):
+        return set()
+    prefix = "_" if legacy else ""
+    allowed = MATERIAL_KEYS_V2 if legacy else MATERIAL_KEYS_V3
+    found = {"materials." + name + "." + k for k in body if k not in allowed}
+    if body.get(prefix + "shader") not in MATERIAL_PRESETS:
+        found.add("materials." + name + "." + prefix + "shader")
+    return found
+
+
+def _geometry_keys(entry, legacy):
+    """Unsupported keys of a level-11 environment entry with geometry."""
+    prefix = "_" if legacy else ""
+    place = "environment." + prefix + "geometry."
+    refused = GEOMETRY_REFUSED_V2 if legacy else GEOMETRY_REFUSED_V3
+    allowed = (ENV_KEYS_V2 if legacy else ENV_KEYS_V3) | {prefix + "track", prefix + "geometry"}
+    found = {place + k for k in entry if k in refused}
+    found.update("environment." + k for k in entry if k not in allowed and k not in refused)
+    body = entry[prefix + "geometry"]
+    if not isinstance(body, dict):
+        return found
+    found.update(place + k for k in body if k not in (GEOMETRY_KEYS_V2 if legacy else GEOMETRY_KEYS_V3))
+    if body.get(prefix + "type") not in GEOMETRY_TYPES:
+        found.add(place + prefix + "type")
+    material = body.get(prefix + "material")
+    if isinstance(material, dict):
+        found.update(_material_keys(material, legacy, "<inline>"))
     return found
 
 
@@ -310,6 +367,9 @@ def _environment_keys(value, legacy, level=4):
     found = set()
     for entry in value if isinstance(value, list) else []:
         if not isinstance(entry, dict):
+            continue
+        if level >= 11 and ("_" if legacy else "") + "geometry" in entry:
+            found.update(_geometry_keys(entry, legacy))
             continue
         # Level 8: Chroma reads `_lightID` on every entry, but only a V2 chart turns it
         # into ILightWithId.lightID; on V3 it is ignored (an int is required either way).
