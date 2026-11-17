@@ -390,7 +390,7 @@ def install(config, map_id="", song_dir="", report_dir=None, vanilla_subset=Fals
         print(f"[additive] Retaining {len(songs)} library entries; unrelated map files are not audited.", flush=True)
         with tempfile.TemporaryDirectory(prefix="bsd-additive-") as tmp:
             tmp = Path(tmp)
-            source = Path(song_dir).resolve() if song_dir else download(map_id, tmp / "download", vanilla_subset, chroma=cap.get("chroma") in (1, 2, 3, 4, 5, 6, 7, 8, 9))
+            source = Path(song_dir).resolve() if song_dir else download(map_id, tmp / "download", vanilla_subset, chroma=cap.get("chroma") in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10))
             # Leaderboard identity is the ORIGINAL pack's hash, and only when no
             # chart was renamed; a subset never invents or borrows an identity.
             identity_source, subset_report, publish_identity = None, None, True
@@ -410,7 +410,7 @@ def install(config, map_id="", song_dir="", report_dir=None, vanilla_subset=Fals
             # install and a Chroma sidecar are decided after conversion, so both
             # take the full path, which reuses a listed song without duplicating it.
             if not song_dir and old is not None and source_info is not None and not vanilla_subset and not (
-                    cap.get("chroma") in (1, 2, 3, 4, 5, 6, 7, 8, 9) and declares_chroma(source_info)):
+                    cap.get("chroma") in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10) and declares_chroma(source_info)):
                 print("[additive] Checking whether this BeatSaver version is already installed...", flush=True)
                 title = info.get("_songName")
                 if title is None and isinstance(info.get("song"), dict):
@@ -453,8 +453,8 @@ def install(config, map_id="", song_dir="", report_dir=None, vanilla_subset=Fals
             print("[additive] Validating and converting map/audio...", flush=True)
             normalized = tmp / "normalized"
             # Chroma data is extracted only up to the level the active plugin declared:
-            # 1 = colours (ORB_CHROMA_V1), 2 = + rings and lasers (ORB_CHROMA_V2), 3 = + light gradients (ORB_CHROMA_V3), 4 = + environment (ORB_CHROMA_V4), 5 = + environment copies (ORB_CHROMA_V5), 6 = + per-light lightID (ORB_CHROMA_V6), 7 = + TubeBloom/BloomFog components (ORB_CHROMA_V7), 8 = + ILightWithId and live light keys (ORB_CHROMA_V8), 9 = + bomb colours, spawn effect, V2 _propID (ORB_CHROMA_V9).
-            import_report = importer.import_song(source, normalized, **({"chroma": cap["chroma"]} if cap.get("chroma") in (1, 2, 3, 4, 5, 6, 7, 8, 9) else {}))
+            # 1 = colours (ORB_CHROMA_V1), 2 = + rings and lasers (ORB_CHROMA_V2), 3 = + light gradients (ORB_CHROMA_V3), 4 = + environment (ORB_CHROMA_V4), 5 = + environment copies (ORB_CHROMA_V5), 6 = + per-light lightID (ORB_CHROMA_V6), 7 = + TubeBloom/BloomFog components (ORB_CHROMA_V7), 8 = + ILightWithId and live light keys (ORB_CHROMA_V8), 9 = + bomb colours, spawn effect, V2 _propID (ORB_CHROMA_V9), 10 = + environment tracks, AnimateTrack (ORB_CHROMA_V10).
+            import_report = importer.import_song(source, normalized, **({"chroma": cap["chroma"]} if cap.get("chroma") in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10) else {}))
             for note in import_report.get("ignored_metadata", []):
                 print("[additive] Not installed (descriptive only): " + note, flush=True)
             for difficulty, count in import_report.get("ignored_v2_wall_placeholders", {}).items():

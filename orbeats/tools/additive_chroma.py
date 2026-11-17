@@ -42,6 +42,7 @@ MAGIC_V4 = b"BSDACHR4"
 MAGIC_V5 = b"BSDACHR5"
 MAGIC_V6 = b"BSDACHR6"
 MAGIC_V7 = b"BSDACHR7"
+MAGIC_V8 = b"BSDACHR8"  # level 10 (C1): environment tracks, AnimateTrack keyframes, colours up to 100
 # 16 MiB: 34aa3 KDA is 9.7 MiB (four identical 40k-event light shows).
 MAX_BYTES = 16 << 20
 LIMIT = 200_000
@@ -435,11 +436,13 @@ def strip(chart):
             out[name] = [
                 {k: v for k, v in e.items() if k != custom_key} if isinstance(e, dict) else e for e in chart[name]
             ]
-    # The environment list went to the sidecar (level 4); the game never reads it.
+    # The environment list (level 4) and the animation keys (level 10) went to the sidecar;
+    # the game never reads them (unsupported_keys allows only empty fake lists).
     top = chart.get(custom_key)
-    env_key = "_environment" if legacy else "environment"
-    if isinstance(top, dict) and env_key in top:
-        rest = {k: v for k, v in top.items() if k != env_key}
+    gone = ({"_environment", "_customEvents", "_pointDefinitions"} if legacy
+            else {"environment", "customEvents", "pointDefinitions", *FAKE_LISTS})
+    if isinstance(top, dict) and gone & set(top):
+        rest = {k: v for k, v in top.items() if k not in gone}
         if rest:
             out[custom_key] = rest
         else:
@@ -731,10 +734,28 @@ def _real(value, low, high, what):
     return struct.pack("<f", value)
 
 
-def _rgba(value):
+def _rgba(value, limit=MAX_COLOR):
     if not isinstance(value, (list, tuple)) or len(value) != 4:
         raise ValueError("invalid Chroma color")
-    return b"".join(_real(v, 0.0, MAX_COLOR, "Chroma color component") for v in value)
+    return b"".join(_real(v, 0.0, limit, "Chroma color component") for v in value)
+
+
+def _colour_limit(version):
+    return MAX_COLOR_V10 if version >= 8 else MAX_COLOR
+
+
+def _bright(charts):
+    """True when a colour exceeds 16 (level 10 only; needs BSDACHR8)."""
+    def over(rgba):
+        return isinstance(rgba, (list, tuple)) and any(type(v) in (int, float) and v > MAX_COLOR for v in rgba)
+    for c in charts:
+        for e in c.get("events") or []:
+            gradient = e.get("gradient") or {}
+            if over(e.get("rgba")) or over(gradient.get("start")) or over(gradient.get("end")):
+                return True
+        if any(over(r.get("rgba")) for key in ("notes", "walls") for r in c.get(key) or []):
+            return True
+    return False
 
 
 def checksum(payload):
@@ -751,12 +772,13 @@ def _v2_needed(charts):
         for c in charts for e in c["events"])
 
 
-def _event_v2(e):
+def _event_v2(e, version=2):
+    limit = _colour_limit(version)
     flags = e.get("flags", FLAG_COLOR)
     if type(flags) is not int or flags & ~(FLAG_MASK | FLAG_PROP_ID):
         raise ValueError("invalid Chroma event flags")
     out = struct.pack("<H", flags)
-    out += _rgba(e["rgba"] if flags & FLAG_COLOR else [0.0, 0.0, 0.0, 0.0])
+    out += _rgba(e["rgba"] if flags & FLAG_COLOR else [0.0, 0.0, 0.0, 0.0], limit)
     direction = e.get("direction", 0)
     if direction not in (0, 1) or type(direction) is not int or (not flags & FLAG_DIRECTION and direction):
         raise ValueError("invalid Chroma event direction")
@@ -783,7 +805,7 @@ def _event_v2(e):
         duration = gradient["duration"]
         if type(duration) not in (int, float) or not 0.0 < duration <= MAX_GRADIENT:
             raise ValueError("invalid Chroma gradient duration")
-        out += _rgba(gradient["start"]) + _rgba(gradient["end"]) + struct.pack("<f", duration) + struct.pack("<B", easing)
+        out += _rgba(gradient["start"], limit) + _rgba(gradient["end"], limit) + struct.pack("<f", duration) + struct.pack("<B", easing)
     return out
 
 
@@ -852,7 +874,10 @@ def _environment_block(block, version=3):
                     raise ValueError("invalid Chroma ILightWithId.type")
                 ext |= ENV_LIGHT_TYPE
                 ext_values += struct.pack("<B", kind)
-        if not (fields or ext) or set(e) - {"method", "id", "active", "duplicate", "components", *ENV_FIELDS}:
+        tracks = e.get("tracks")
+        if tracks is not None and version < 8:
+            raise ValueError("Chroma environment tracks need a BSDACHR8 sidecar")
+        if not (fields or ext or tracks) or set(e) - {"method", "id", "active", "duplicate", "components", "tracks", *ENV_FIELDS}:
             raise ValueError("invalid Chroma environment entry")
         raw = ident.encode("ascii")
         out += struct.pack("<BH", method, len(raw)) + raw + struct.pack("<B", fields) + copies
@@ -862,6 +887,7 @@ def _environment_block(block, version=3):
 
 def _chart(item, version=1):
     out = bytearray()
+    limit = _colour_limit(version)
     events, notes, walls = item["events"], item["notes"], item["walls"]
     for rows in (events, notes, walls):
         if len(rows) > LIMIT:
@@ -884,7 +910,7 @@ def _chart(item, version=1):
             raise ValueError("events are not sorted by type, index and time")
         last = (kind, index, e["time"])
         out += struct.pack("<BI", kind, index) + time + struct.pack("<i", e["value"])
-        out += _event_v2(e) if version >= 2 else _rgba(e["rgba"])
+        out += _event_v2(e, version) if version >= 2 else _rgba(e["rgba"])
         out += struct.pack("<H", len(lights)) + b"".join(struct.pack("<H", i) for i in lights)
         props = e.get("prop_ids")
         if bool(props) != bool(e.get("flags", 0) & FLAG_PROP_ID) or (props and version < 7):
@@ -915,7 +941,7 @@ def _chart(item, version=1):
         if version >= 7:
             out += bytes([flags | (NOTE_HAS_COLOR if has_rgba else 0)])
         if has_rgba:
-            out += _rgba(n["rgba"])
+            out += _rgba(n["rgba"], limit)
     out += struct.pack("<I", len(walls))
     previous = 0.0
     for w in walls:
@@ -925,7 +951,7 @@ def _chart(item, version=1):
         previous = w["time"]
         # x/y are signed bytes: decorative walls outside the lanes (x = -1, 4) are legal.
         out += time + struct.pack("<bbBB", _i8(w["x"], "wall x"), _i8(w["y"], "wall y"), _u8(w["w"], "wall w"), _u8(w["h"], "wall h"))
-        out += _real(w["duration"], -MAX_TIME, MAX_TIME, "wall duration") + _rgba(w["rgba"])
+        out += _real(w["duration"], -MAX_TIME, MAX_TIME, "wall duration") + _rgba(w["rgba"], limit)
     if version >= 3:
         out += _environment_block(item.get("environment"), version)
     elif item.get("environment"):
@@ -934,7 +960,79 @@ def _chart(item, version=1):
         out += _light_table_block(item.get("light_table"))
     elif item.get("light_table") is not None:
         raise ValueError("Chroma light keys need a BSDACHR6 sidecar")
+    if version >= 8:
+        out += _animation_block(item.get("animation"), (item.get("environment") or {}).get("entries") or [])
+    elif item.get("animation"):
+        raise ValueError("Chroma animations need a BSDACHR8 sidecar")
     return bytes(out)
+
+
+def _animation_block(animation, entries):
+    """BSDACHR8: u16 tracks; per environment entry u8 n + n x u16 track; u32 events, each
+    f32 time, u16 track, u8 prop, u8 flags (1 instant), f32 duration, u32 repeat, u8 easing,
+    u16 points, then per point f32 t, 3 (position, localPosition, scale) or 4 (quaternion)
+    f32 values and u8 easing."""
+    import additive_chroma_anim as anim
+    names = (animation or {}).get("tracks") or []
+    events = (animation or {}).get("events") or []
+    tracked = any(e.get("tracks") is not None for e in entries)
+    if bool(animation) != bool(events) or bool(events) != tracked or not isinstance(names, list):
+        raise ValueError("Chroma environment tracks and animations need each other")
+    if events and not 1 <= len(names) <= anim.MAX_TRACKS:
+        raise ValueError("invalid Chroma track count")
+    out = bytearray(struct.pack("<H", len(names)))
+    for e in entries:
+        tracks = e.get("tracks") or []
+        if ("tracks" in e and not tracks) or len(tracks) > anim.MAX_ENTRY_TRACKS or any(
+                type(t) is not int or not 0 <= t < len(names) for t in tracks):
+            raise ValueError("invalid Chroma environment tracks")
+        out += struct.pack("<B", len(tracks)) + b"".join(struct.pack("<H", t) for t in tracks)
+    if len(events) > anim.MAX_EVENTS:
+        raise ValueError("too many Chroma animation events")
+    out += struct.pack("<I", len(events))
+    previous, total = 0.0, 0
+    for e in events:
+        time = _real(e["time"], 0.0, MAX_TIME, "Chroma animation time")
+        if e["time"] < previous:
+            raise ValueError("Chroma animation events are not sorted by time")
+        previous = e["time"]
+        track, prop, instant, repeat = e["track"], e["prop"], e["instant"], e["repeat"]
+        if type(track) is not int or not 0 <= track < len(names):
+            raise ValueError("invalid Chroma animation track")
+        if type(prop) is not int or not 0 <= prop < len(ANIM_PROPERTIES) or type(instant) is not bool:
+            raise ValueError("invalid Chroma animation property")
+        low = 0.0 if instant else 1e-9
+        duration = _real(e["duration"], low, MAX_TIME, "Chroma animation duration")
+        if type(repeat) is not int or not 0 <= repeat <= anim.MAX_REPEAT:
+            raise ValueError("invalid Chroma animation repeat")
+        points = e["points"]
+        if not isinstance(points, list) or not 1 <= len(points) <= anim.MAX_POINTS_EVENT:
+            raise ValueError("invalid Chroma animation points")
+        total += len(points)
+        if total > anim.MAX_POINTS:
+            raise ValueError("too many Chroma animation points")
+        out += time + struct.pack("<HBB", track, prop, int(instant)) + duration
+        out += struct.pack("<IB", repeat, _easing_id(e["easing"])) + struct.pack("<H", len(points))
+        size, last = (4 if prop in anim.ROTATIONS else 3), 0.0
+        for point in points:
+            if not isinstance(point, (list, tuple)) or len(point) != 3:
+                raise ValueError("invalid Chroma animation point")
+            t, values, easing = point
+            out += _real(t, last, 1.0, "Chroma animation point time")
+            last = t
+            if not isinstance(values, (list, tuple)) or len(values) != size:
+                raise ValueError("invalid Chroma animation point value")
+            out += b"".join(_real(v, -MAX_ENV_VALUE, MAX_ENV_VALUE, "Chroma animation point value") for v in values)
+            if size == 4 and abs(math.sqrt(sum(v * v for v in values)) - 1.0) > 1e-3:
+                raise ValueError("Chroma animation rotation is not a unit quaternion")
+            out += struct.pack("<B", _easing_id(easing))
+    return bytes(out)
+
+
+def _easing_id(value):
+    if type(value) is not int or not 1 <= value <= 31:
+        raise ValueError("invalid Chroma easing")
+    return value
 
 
 def _light_table_block(table):
@@ -976,7 +1074,8 @@ def encode(level_id, charts):
         k.startswith(LIGHT_COMPONENT + ".") for e in entries for k in (e.get("components") or {}))
     level9 = any(n.get("kind") == BOMB_KIND or n.get("flags") for c in charts for n in c.get("notes") or []) or any(
         e.get("prop_ids") or e.get("flags", 0) & FLAG_PROP_ID for c in charts for e in c.get("events") or [])
-    version = (7 if level9 else 6 if lights else 5 if components else 4 if copies else 3 if any(blocks)
+    animated = any(c.get("animation") for c in charts) or any(e.get("tracks") is not None for e in entries)
+    version = (8 if animated or _bright(charts) else 7 if level9 else 6 if lights else 5 if components else 4 if copies else 3 if any(blocks)
                else 2 if _v2_needed(charts) else 1)
     seen, body = set(), bytearray()
     ident = level_id.encode("ascii")
@@ -989,7 +1088,7 @@ def encode(level_id, charts):
             raise ValueError("duplicate Chroma chart")
         seen.add((mode, difficulty))
         body += bytes([mode, difficulty]) + _chart(item, version)
-    magic = {1: MAGIC, 2: MAGIC_V2, 3: MAGIC_V3, 4: MAGIC_V4, 5: MAGIC_V5, 6: MAGIC_V6, 7: MAGIC_V7}[version]
+    magic = {1: MAGIC, 2: MAGIC_V2, 3: MAGIC_V3, 4: MAGIC_V4, 5: MAGIC_V5, 6: MAGIC_V6, 7: MAGIC_V7, 8: MAGIC_V8}[version]
     data = magic + struct.pack("<IQ", len(body), checksum(body)) + bytes(body)
     if len(data) > MAX_BYTES:
         raise ValueError("Chroma sidecar exceeds 16 MiB")

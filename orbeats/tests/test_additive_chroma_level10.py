@@ -324,3 +324,133 @@ def test_level_ten_accepts_colours_up_to_one_hundred():
     events[0]["customData"]["color"] = [1, 1, 1, 100.5]
     with pytest.raises(ValueError):
         chroma.extract(chart, sec, 10)
+
+
+# --- task 3: sidecar v8 ---------------------------------------------------------------------------------
+
+import hashlib
+import struct
+
+import chroma_reference as ref
+from chroma_reference import LEVEL_ID
+
+
+def records10(chart):
+    records = chroma.extract(chart, sec, 10)
+    if "environment" in records:
+        records["environment"] = dict(name="BTSEnvironment", entries=records["environment"])
+    return dict(mode=0, difficulty=4, **records)
+
+
+def test_older_references_keep_their_bytes():
+    want = {"": "24170dd79c3c78f6", "_v2": "7731a9cd8b1e2402", "_v3": "95405282fd3865b6", "_v4": "e719a362cdeddbd0",
+            "_v5": "6fc918af7cc83fb9", "_v6": "e3b9cc92b97577f0", "_v7": "5b2caa2415120d73"}
+    for name, digest in want.items():
+        assert hashlib.sha256(getattr(ref, "reference_sidecar" + name)()).hexdigest()[:16] == digest
+
+
+def test_level_ten_without_animation_writes_the_old_version():
+    chart = chart3([], [{"id": "X", "lookupMethod": "Exact", "track": "a", "active": False}])
+    assert chroma.encode(LEVEL_ID, [records10(chart)])[:8] == b"BSDACHR3"
+    assert chroma.encode(LEVEL_ID, [records10(v3())]) [:8] == b"BSDACHR1"
+
+
+def test_animation_writes_bsdachr8():
+    data = ref.reference_sidecar_v8()
+    assert data[:8] == b"BSDACHR8"
+
+
+def test_colour_above_sixteen_alone_writes_bsdachr8():
+    chart = v3(); chart["basicBeatmapEvents"] = [{"b": 1, "et": 0, "i": 1, "customData": {"color": [1, 1, 1, 17]}}]
+    assert chroma.encode(LEVEL_ID, [records10(chart)])[:8] == b"BSDACHR8"
+
+
+def test_v8_animation_block_layout():
+    chart = chart3([anim3(beat=2, duration=2, repeat=1, easing="easeOutQuad",
+                          position=[[0, 0, 0, 0], [1, 2, 3, 1, "easeInSine"]])])
+    data = chroma.encode(LEVEL_ID, [records10(chart)])
+    # Chart tail: ... environment block, light table (u8 0), then the animation block.
+    block = struct.pack("<H", 1) + bytes([1]) + struct.pack("<H", 0) + struct.pack("<I", 1)
+    block += struct.pack("<fHBBfIBH", 1.0, 0, 0, 0, 1.0, 1, chroma.EASINGS["easeOutQuad"], 2)
+    block += struct.pack("<f3fB", 0.0, 0, 0, 0, 1) + struct.pack("<f3fB", 1.0, 1, 2, 3, chroma.EASINGS["easeInSine"])
+    assert data.endswith(bytes([0]) + block)
+
+
+def anim_item(**changes):
+    item = records10(chart3([anim3(beat=2, duration=2, rotation=[[0, 0, 0, 0], [0, 90, 0, 1]])]))
+    event = item["animation"]["events"][0]
+    for key, value in changes.items():
+        target, field = (item["animation"], key[4:]) if key.startswith("top_") else (event, key)
+        target[field] = value
+    return item
+
+
+@pytest.mark.parametrize("changes", [
+    dict(track=1), dict(prop=5), dict(easing=0), dict(easing=32), dict(repeat=-1), dict(repeat=1 << 32),
+    dict(duration=0.0), dict(duration=3601.0), dict(time=-1.0), dict(time=4000.0), dict(points=[]),
+    dict(points=[(0.0, (0, 0, 0, 1), 1)] * 1025), dict(points=[(0.5, (0, 0, 0, 1), 1), (0.2, (0, 0, 0, 1), 1)]),
+    dict(points=[(0.0, (0, 0, 0), 1)]), dict(points=[(0.0, (0, 0, 0.5, 0.5), 1)]), dict(points=[(1.5, (0, 0, 0, 1), 1)]),
+    dict(points=[(0.0, (0, 0, 0, 1), 0)]), dict(points=[(0.0, (float("nan"), 0, 0, 1), 1)]),
+    dict(top_tracks=[]), dict(top_tracks=["t"] * 4097),
+])
+def test_bad_animation_records_are_refused(changes):
+    chroma.encode(LEVEL_ID, [anim_item()])
+    with pytest.raises(ValueError):
+        chroma.encode(LEVEL_ID, [anim_item(**changes)])
+
+
+def test_vector_values_are_bounded():
+    item = records10(chart3([anim3(position=[0, 0, 0])]))
+    chroma.encode(LEVEL_ID, [item])
+    item["animation"]["events"][0]["points"] = [(0.0, (2e5, 0, 0), 1)]
+    with pytest.raises(ValueError):
+        chroma.encode(LEVEL_ID, [item])
+
+
+def test_unsorted_animation_events_are_refused():
+    item = records10(chart3([anim3(beat=1, position=[0, 0, 0]), anim3(beat=2, position=[0, 0, 0])]))
+    item["animation"]["events"].reverse()
+    with pytest.raises(ValueError):
+        chroma.encode(LEVEL_ID, [item])
+
+
+def test_too_many_events_or_points_are_refused():
+    item = records10(chart3([anim3(position=[0, 0, 0])]))
+    item["animation"]["events"] = item["animation"]["events"] * 20001
+    with pytest.raises(ValueError):
+        chroma.encode(LEVEL_ID, [item])
+    one = dict(item["animation"]["events"][0], points=[(0.0, (0, 0, 0), 1)] * 1000, instant=False, duration=1.0)
+    item["animation"]["events"] = [one] * 201
+    with pytest.raises(ValueError):
+        chroma.encode(LEVEL_ID, [item])
+
+
+@pytest.mark.parametrize("tracks", [[], [1], [0] * 9, [-1]])
+def test_bad_entry_track_numbers_are_refused(tracks):
+    item = records10(chart3([anim3(position=[0, 0, 0])]))
+    chroma.encode(LEVEL_ID, [item])
+    item["environment"]["entries"][0]["tracks"] = tracks
+    with pytest.raises(ValueError):
+        chroma.encode(LEVEL_ID, [item])
+
+
+def test_tracks_and_animation_need_each_other():
+    item = records10(chart3([anim3(position=[0, 0, 0])]))
+    item.pop("animation")
+    with pytest.raises(ValueError):
+        chroma.encode(LEVEL_ID, [item])
+
+
+def test_importer_passes_level_ten():
+    import importlib.util
+    from pathlib import Path
+    path = Path(__file__).resolve().parents[1] / "development/scripts/import_v3_additive.py"
+    assert "level = chroma if chroma in (2, 3, 4, 5, 6, 7, 8, 9, 10) else 1" in path.read_text(encoding="utf-8")
+
+
+def test_strip_drops_the_animation_keys():
+    chart = chart3([anim3(position="p")], points={"p": [[0, 0, 0, 0]]})
+    chart["customData"].update(EMPTY_FAKE, bookmarks=[])
+    assert chroma.strip(chart)["customData"] == {"bookmarks": []}
+    legacy = chart2([anim2(_position=[0, 0, 0])], points=[])
+    assert "_customData" not in chroma.strip(legacy)

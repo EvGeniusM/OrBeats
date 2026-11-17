@@ -189,7 +189,7 @@ def test_encode_record_limits():
         chroma.encode(LEVEL_ID, [chart_item(mode=m, difficulty=d, notes=[note] * 200000) for m in range(2) for d in range(5)])
     bad_notes = [
         dict(note, time=-1.0), dict(note, time=3601.0), dict(note, kind=3), dict(note, color_type=2),
-        dict(note, x=256), dict(note, rgba=[1, 1, 1, 17]), dict(note, rgba=[1, 1, 1]), dict(note, time=float("nan")),
+        dict(note, x=256), dict(note, rgba=[1, 1, 1, 101]), dict(note, rgba=[1, 1, 1]), dict(note, time=float("nan")),
     ]
     for bad in bad_notes:
         with pytest.raises(ValueError):

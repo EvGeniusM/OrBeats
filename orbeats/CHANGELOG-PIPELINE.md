@@ -1,3 +1,26 @@
+## 0.5403-orb.16 — Chroma level 10: environment tracks and `AnimateTrack`, unreleased
+
+- With a plugin declaring `ORB_CHROMA_V10` (0.8099): environment entries keep
+  their `track`/`_track` (a name or a list of at most 8), and `customEvents`
+  (V3) / `_customEvents` (V2) of type `AnimateTrack` animate `position`,
+  `localPosition`, `rotation`, `localRotation` and `scale` with `duration`,
+  `easing`, V3 `repeat` and named `pointDefinitions` (V3 dictionary, V2 list).
+  Empty V3 `fakeColorNotes`/`fakeBombNotes`/`fakeObstacles`/`fakeBurstSliders`
+  are accepted. Every other event type (`AssignFogTrack`, `AnimateComponent`…),
+  data key, `null` property, point flag (`splineCatmullRom`, `lerpHSV`),
+  `easeStep` and non-empty fake list is refused.
+- The importer writes keyframes: seconds (duration by the BPM at the event,
+  negative times clamped to 0), V2 positions ×0.6, rotations as Unity
+  `Quaternion.Euler` quaternions; one point or `duration 0` is instant. Events
+  of tracks without environment objects are dropped. More than 512
+  simultaneous (track, property) × entries animations are refused.
+- Level 10 accepts colours up to 100 (BTS 30097 uses alpha 48.9); lower levels
+  keep 16.
+- Such sidecars are `BSDACHR8`: after the light-key table each chart carries
+  the track count, the tracks of every environment entry and the animation
+  events (see `additive_chroma._animation_block`). A colour above 16 alone also
+  needs `BSDACHR8`. Maps without these keep their bytes.
+
 ## 0.5403-orb.15 — Chroma level 9: bombs, spawn effect, `_propID`, unreleased
 
 - With a plugin declaring `ORB_CHROMA_V9` (0.8096): bombs keep their colour

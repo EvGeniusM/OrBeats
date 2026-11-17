@@ -162,3 +162,27 @@ def prop_group_cases(count=1000, seed=5):
         out += struct.pack("<H", n) + struct.pack("<%df" % n, *zs) + struct.pack("<%di" % n, *rings)
         out += struct.pack("<%dH" % n, *prop_groups(keys))
     return bytes(out)
+
+
+def reference_sidecar_v8() -> bytes:
+    """Level 10: BTSEnvironment, Standard/ExpertPlus, V3, 120 BPM. Entries: 1 (Regex "Door$") sets scale
+    [0, 0, 0] and is on track "logo"; 2 (Exact "Glow") only carries tracks ["glow", "logo"].
+    One type-0 event at 0.5 s colours light alpha 20 (> 16: BSDACHR8 only).
+    Animation (tracks logo 0, glow 1), in time order:
+      0.0 s logo position instant [0, 1, 2] (beat -1 is clamped);
+      0.5 s logo rotation, 2 s, easeInQuad, points (0, Euler(0, 0, 0)) and (1, Euler(0, 90, 0), easeOutCubic);
+      1.0 s glow scale, 1 s, repeat 2, points (0, [1, 1, 1]), (0.5, [2, 2, 2], easeInOutBack), (1, [1, 1, 1])."""
+    chart = {"version": "3.3.0",
+             "basicBeatmapEvents": [{"b": 1, "et": 0, "i": 1, "customData": {"color": [1, 0.5, 0, 20]}}],
+             "customData": {
+                 "environment": [{"id": "Door$", "lookupMethod": "Regex", "scale": [0, 0, 0], "track": "logo"},
+                                 {"id": "Glow", "lookupMethod": "Exact", "track": ["glow", "logo"]}],
+                 "customEvents": [
+                     {"b": 2, "t": "AnimateTrack", "d": {"track": "glow", "duration": 2, "repeat": 2,
+                                                         "scale": [[1, 1, 1, 0], [2, 2, 2, 0.5, "easeInOutBack"], [1, 1, 1, 1]]}},
+                     {"b": 1, "t": "AnimateTrack", "d": {"track": "logo", "duration": 4, "easing": "easeInQuad",
+                                                         "rotation": [[0, 0, 0, 0], [0, 90, 0, 1, "easeOutCubic"]]}},
+                     {"b": -1, "t": "AnimateTrack", "d": {"track": "logo", "position": [0, 1, 2]}}]}}
+    records = additive_chroma.extract(chart, lambda beat: beat * 0.5, 10)
+    records["environment"] = dict(name="BTSEnvironment", entries=records["environment"])
+    return additive_chroma.encode(LEVEL_ID, [dict(mode=0, difficulty=4, **records)])
