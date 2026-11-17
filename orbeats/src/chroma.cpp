@@ -85,6 +85,9 @@ static const CodeSpec kInChildren = {0x2e5d8c0, 0xa0, UINT64_C(0x6614e6b4bef6355
 static const CodeSpec kBlockColor = {0x2e11cd0, 0x90, UINT64_C(0xbac4b6b206acc988)};
 static const CodeSpec kApplyBlock = {0x19ac010, 0xa0, UINT64_C(0x34cc8beb2dd11af4)};
 static const CodeSpec kPropertyId = {0x2e11c80, 0x50, UINT64_C(0x07b616d43aa9dbeb)};
+// Stage 5d (level 9): the note spawn effect (Chroma BeatEffectSpawnerSkip). Prologue 20 B without RIP operands.
+// The game reads _initData.hideNoteSpawnEffect once, at the start; the hook sets it for the call and puts it back.
+static const CodeSpec kSpawnJump = {0x1c73cb0, 0x650, UINT64_C(0xb342b7c483959f80)};
 static const char kEnvDumpFlag[] = "/data/GoldHEN/AFR/CUSA12878/additive/chroma-env-dump";
 static const char kEnvDumpFolder[] = "/data/GoldHEN/AFR/CUSA12878/additive/env-dump/";
 static const int kEnvApplyFrame = 2;   // Chroma: end of the first frame after the spawn controller started
@@ -157,6 +160,11 @@ static void* g_bomb_sample = NULL;               // a painted bomb's MaterialPro
 struct BombStats { unsigned painted, restored, no_block, full, unknown; };
 static BombStats g_bstats;
 static void *g_mpbc_class = NULL, *g_bomb_controller_class = NULL;
+static Detour g_spawn_detour; static bool g_spawn_hooked = false;
+static bool g_spawn_level = false;   // this level's chart sets the spawn effect on some note or bomb
+struct SpawnStats { unsigned shown, hidden, layout; };
+static SpawnStats g_sstats;
+static void *g_spawner_class = NULL, *g_spawn_data_class = NULL;
 static void say(const char* text) { if (g_log) g_log(text); }
 static void chroma_release(void* block);   // sidecar memory, below
 static void broken(const char* what) {
@@ -271,8 +279,16 @@ static void report_bombs() {
              "bomb set full %u, original colour unknown %u", g_level, b.painted, b.restored, b.no_block, b.full, b.unknown);
     say(line);
 }
+static void report_spawn() {
+    const SpawnStats& t = g_sstats;
+    if (!g_level[0] || !(t.shown | t.hidden | t.layout)) return;
+    char line[192];
+    snprintf(line, sizeof(line), "[CHROMA] level %s spawn effect: shown by the map %u, hidden by the map %u; not applied (layout) %u",
+             g_level, t.shown, t.hidden, t.layout);
+    say(line);
+}
 static void report_effects() {
-    report_lights(); report_bombs();
+    report_lights(); report_bombs(); report_spawn();
     const EffectStats& t = g_stats;
     if (!g_level[0] || !(t.ring | t.ring_filtered | t.ring_fallback | t.step | t.step_fallback | t.pair | t.pair_fallback | t.single | t.single_fallback |
                          t.gradient | t.gradient_off | t.gradient_fallback)) return;
@@ -317,6 +333,7 @@ static void start_level(void* setup) {
     report_effects(); memset(&g_stats, 0, sizeof(g_stats)); g_level[0] = 0;
     memset(&g_lstats, 0, sizeof(g_lstats)); g_group_count = 0; g_lights_level = false; g_level_clock = NULL; g_clock_pending = true;
     memset(&g_bstats, 0, sizeof(g_bstats)); g_bomb_level = false; g_bomb_sample = NULL;
+    memset(&g_sstats, 0, sizeof(g_sstats)); g_spawn_level = false;
     g_keys_level = false; g_mark_count = 0;
     g_claimed_event = NULL; g_claimed_record = NULL;
     g_session.end(chroma_release); g_diag_events = 0; g_diag_lights = 0; reset_effect_state(); g_left_handed = false;
@@ -368,6 +385,7 @@ static void start_level(void* setup) {
     }
     for (uint32_t i = 0; g_bomb_hooked && i < chart.note_count && !g_bomb_level; ++i)
         g_bomb_level = chart.notes[i].kind == kChromaBombKind && chroma_note_has_color(chart.notes[i]);
+    for (uint32_t i = 0; g_spawn_hooked && i < chart.note_count && !g_spawn_level; ++i) g_spawn_level = (chart.notes[i].flags & kNoteSpawn) != 0;
     if (g_bomb_level && !g_bomb.ready) bomb_prepare();
     g_bomb_level = g_bomb_level && g_bomb.ready;
     g_lights_level = g_lights && chart.light_id_count && g_light_keys;
@@ -535,6 +553,35 @@ static void bomb_init_hook(void* self, void* data, const void* spawn, const void
     chroma_bomb_done(g_bombs, (uintptr_t)self, action);
     if (action == kBombPaint) { ++g_bstats.painted; if (!g_bomb_original_known && !g_bomb_sample) g_bomb_sample = controller; }
     else ++g_bstats.restored;
+}
+// Stage 5d: BeatEffectSpawner.HandleNoteDidStartJump(noteController). The record is only looked up (the note and
+// bomb hooks claimed it on Init): colour notes by kind 0, bombs (ColorType.None) by the bomb kind.
+static OwnerCache g_spawn_note_cache;
+static void spawn_jump_hook(void* self, void* note, const void* method) {
+    typedef void (*Fn)(void*, void*, const void*);
+    const ChromaNote* record = NULL; void* init = NULL;
+    if (g_spawn_level && g_session.active && !g_broken && self && owner_has(g_spawn_note_cache, note, "_noteData", 0x78)) {
+        static const FieldSpec spawner_fields[] = {{"_initData", 0x50}};
+        static const FieldSpec init_fields[] = {{"hideNoteSpawnEffect", 0x10}};
+        static const FieldSpec data_fields[] = {{"<time>k__BackingField", 0x10}, {"<colorType>k__BackingField", 0x30},
+            {"<lineIndex>k__BackingField", 0x40}, {"<noteLineLayer>k__BackingField", 0x44}};
+        void* data = peek<void*>(note, 0x78);
+        if (confirm(g_spawner_class, g_api->object_get_class(self), "BeatEffectSpawner", spawner_fields, 1) &&
+            (init = peek<void*>(self, 0x50)) && confirm(g_spawn_data_class, g_api->object_get_class(init), "InitData", init_fields, 1) &&
+            data && confirm(g_note_data_class, g_api->object_get_class(data), "NoteData", data_fields, 4)) {
+            const int32_t color = peek<int32_t>(data, 0x30);
+            if (color == -1 || color == 0 || color == 1)
+                record = chroma_find_note(g_session.chart, peek<float>(data, 0x10), peek<int32_t>(data, 0x40), peek<int32_t>(data, 0x44),
+                                          color == -1 ? kChromaBombColorType : color, color == -1 ? kChromaBombKind : 0);
+        } else ++g_sstats.layout;
+    }
+    if (!record || !(record->flags & kNoteSpawn)) { Detour_Stub(&g_spawn_detour, Fn, self, note, method); return; }
+    const uint8_t saved = peek<uint8_t>(init, 0x10);
+    const bool hide = chroma_hide_spawn(saved != 0, record->flags);
+    if (hide) ++g_sstats.hidden; else ++g_sstats.shown;
+    poke<uint8_t>(init, 0x10, hide ? 1 : 0);
+    Detour_Stub(&g_spawn_detour, Fn, self, note, method);
+    poke<uint8_t>(init, 0x10, saved);
 }
 // Next Update after the first painted bomb (main thread, once per process): the material's own _SimpleColor,
 // which the block now hides -- Chroma's BombColorizer.OriginalColor. Exceptions are caught.
@@ -1146,6 +1193,12 @@ bool chroma_install(const ChromaHost& host) {
             say(g_bomb_hooked ? "[CHROMA] bomb colours armed (BombNoteController.Init); NOT hardware verification"
                               : "[CHROMA] bomb hook failed; bombs keep the game's colour");
         } else say("[CHROMA] bomb fingerprints differ or no clock; bombs keep the game's colour");
+        if (code_matches(host.base, kSpawnJump)) {
+            Detour_Construct(&g_spawn_detour, DetourMode_x64);
+            g_spawn_hooked = Detour_DetourFunction(&g_spawn_detour, host.base + kSpawnJump.rva, (void*)spawn_jump_hook) != NULL;
+            say(g_spawn_hooked ? "[CHROMA] spawn effect armed (BeatEffectSpawner.HandleNoteDidStartJump); NOT hardware verification"
+                               : "[CHROMA] spawn effect hook failed; the player's setting stays");
+        } else say("[CHROMA] spawn effect fingerprint differs; the player's setting stays");
     }
     g_installed = true;
     say(g_diagnostic ? "[CHROMA DIAG] diagnostic mode: logging light registration and events; colours unchanged"
@@ -1163,6 +1216,7 @@ void chroma_uninstall() {
     if (g_env_hooked) { Detour_RestoreFunction(&g_env_detour); g_env_hooked = false; g_env_frames = -1; }
     if (g_parts_hooked) { Detour_RestoreFunction(&g_box_detour); Detour_RestoreFunction(&g_ring_detour); g_parts_hooked = false; g_env_host.offsets = NULL; }
     if (g_bomb_hooked) { Detour_RestoreFunction(&g_bomb_detour); g_bomb_hooked = false; g_bomb_level = false; }
+    if (g_spawn_hooked) { Detour_RestoreFunction(&g_spawn_detour); g_spawn_hooked = false; g_spawn_level = false; }
     // The page stays mapped: a game thread may still be inside a relocated entry.
 }
 } // namespace BsdAdditive

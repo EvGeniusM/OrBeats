@@ -557,8 +557,18 @@ static void bombs_set() {
     assert(chroma_bomb_action(s, 0x10005, &red, true) == kBombPaint);
     act = chroma_bomb_action(s, 0x10005, NULL, true); chroma_bomb_done(s, 0x10005, act); assert(s.count == kBombSlots - 1 && bomb_find(s, 0x10005) < 0);
 }
+// ── level 9: spawn effect (Chroma BeatEffectSpawnerSkip: hide = !spawnEffect when the map sets it) ──
+static void spawn_effect() {
+    for (int player = 0; player < 2; ++player) {
+        const bool hides = player != 0;
+        assert(chroma_hide_spawn(hides, 0) == hides);                          // no key: the player's setting
+        assert(chroma_hide_spawn(hides, kNoteColor) == hides);
+        assert(chroma_hide_spawn(hides, kNoteSpawn | kNoteSpawnOn) == false);  // spawnEffect true: shown even when the player hides it
+        assert(chroma_hide_spawn(hides, kNoteSpawn | kNoteColor) == true);     // spawnEffect false: hidden
+    }
+}
 int main(int argc, char** argv) {
-    accepts(); refuses(); v2(); v3(); v4(); v5(); v6(); v7(); bombs_set(); assert(live == 0);
+    accepts(); refuses(); v2(); v3(); v4(); v5(); v6(); v7(); bombs_set(); spawn_effect(); assert(live == 0);
     if (argc > 1) reference(argv[1]);
     if (argc > 2) reference_v2(argv[2]);
     if (argc > 3) reference_v3(argv[3]);

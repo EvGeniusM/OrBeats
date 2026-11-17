@@ -70,6 +70,9 @@ struct ChromaEnvEntry {
 // used: claimed by a live spawn this level. Bombs: colour type kChromaBombColorType, kind kChromaBombKind (v7).
 struct ChromaNote  { float time; float rgba[4]; uint8_t x, y, color_type, kind; uint8_t used; uint8_t flags; };
 inline bool chroma_note_has_color(const ChromaNote& n) { return (n.flags & kNoteColor) != 0; }
+// Chroma BeatEffectSpawnerSkip: with the map's spawnEffect the game's `hideNoteSpawnEffect` test becomes
+// `!spawnEffect` (true shows the effect even when the player hid it); without it the player's setting stays.
+inline bool chroma_hide_spawn(bool player_hides, uint8_t flags) { return (flags & kNoteSpawn) ? !(flags & kNoteSpawnOn) : player_hides; }
 struct ChromaWall  { float time, duration; float rgba[4]; int8_t x, y; uint8_t w, h; uint8_t used; };   // x/y signed: decorative walls sit outside the lanes (x = -1, 4)
 struct ChromaChart {
     ChromaEvent* events; ChromaNote* notes; ChromaWall* walls; uint16_t* light_ids; char* names;
