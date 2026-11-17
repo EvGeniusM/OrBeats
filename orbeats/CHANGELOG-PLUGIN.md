@@ -5,8 +5,8 @@
   `<Type>Standard`, layer 14, no shadows, collider removed unless `collision`),
   moved into the map's environment scene so they go with it, then placed like
   found objects (transform, left-handed mirror, `active`, C1 tracks).
-- Materials: one `Custom/SimpleLit` material per colour for the whole run
-  (at most 64; instancing, GI RealtimeEmissive, `_Metallic` 0, Chroma's
+- Materials: one `Custom/SimpleLit` material per colour, kept across levels
+  (at most 64; when full, colours no earlier level still uses are replaced; instancing, GI RealtimeEmissive, `_Metallic` 0, Chroma's
   keywords the shader knows plus the 16 options of its matching PS4 variants).
   A missing shader or a material that cannot be built turns the level's
   geometry off (one `[CHROMA GEOMETRY] off: …` line); the rest of Chroma runs.

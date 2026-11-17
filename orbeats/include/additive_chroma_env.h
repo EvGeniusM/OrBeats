@@ -292,18 +292,30 @@ static const char kChromaStandardShader[] = "Custom/SimpleLit";
 // GameObject names of Chroma's primitives (GeometryFactory: <type><shader>), by ChromaEnvEntry::geometry_type.
 static const char* const kChromaGeometryNames[kChromaGeometryTypes] = {
     "SphereStandard", "CapsuleStandard", "CylinderStandard", "CubeStandard", "PlaneStandard", "QuadStandard"};
-// One material per colour for the whole run (a colourless material is (0, 0, 0, 0), Chroma's default).
+// One material per colour, kept across levels (a colourless material is (0, 0, 0, 0), Chroma's default).
+// `level` stamps the last level that used an entry; with 64 in use, the oldest entry the current level has
+// not used is reused (`evicted` = it: the caller destroys its old material first).
+static const int32_t kChromaStandardGiFlags = 1;   // MaterialGlobalIlluminationFlags.RealtimeEmissive
 struct ChromaMaterialCache {
-    struct Item { float rgba[4]; void* material; uint32_t handle; };
+    struct Item { float rgba[4]; void* material; uint32_t handle; uint32_t level; };
     Item items[kChromaMaxMaterials]; int count;
 };
-// The item of this colour (all four floats equal), a new one (material NULL) or NULL when 64 are in use.
-inline ChromaMaterialCache::Item* chroma_material_find(ChromaMaterialCache& cache, const float rgba[4]) {
-    for (int i = 0; i < cache.count; ++i) if (!memcmp(cache.items[i].rgba, rgba, sizeof(cache.items[i].rgba))) return &cache.items[i];
-    if (cache.count >= kChromaMaxMaterials) return NULL;
-    ChromaMaterialCache::Item& item = cache.items[cache.count++];
-    memcpy(item.rgba, rgba, sizeof(item.rgba)); item.material = NULL; item.handle = 0;
-    return &item;
+// The item of this colour (all four floats equal), a new or reused one, or NULL when this level uses all 64.
+inline ChromaMaterialCache::Item* chroma_material_find(ChromaMaterialCache& cache, const float rgba[4], uint32_t level,
+                                                       ChromaMaterialCache::Item*& evicted) {
+    evicted = NULL;
+    for (int i = 0; i < cache.count; ++i)
+        if (!memcmp(cache.items[i].rgba, rgba, sizeof(cache.items[i].rgba))) { cache.items[i].level = level; return &cache.items[i]; }
+    ChromaMaterialCache::Item* item = NULL;
+    if (cache.count < kChromaMaxMaterials) { item = &cache.items[cache.count++]; item->material = NULL; item->handle = 0; }
+    else {
+        for (int i = 0; i < cache.count; ++i)
+            if (cache.items[i].level != level && (!item || cache.items[i].level < item->level)) item = &cache.items[i];
+        if (!item) return NULL;
+        evicted = item;
+    }
+    memcpy(item->rgba, rgba, sizeof(item->rgba)); item->level = level;
+    return item;
 }
 struct ChromaEnvHost {
     const Api* api;
@@ -354,7 +366,7 @@ struct ChromaFogTarget {
     void* update; const void* update_mi;         // compiled BloomFogSO.UpdateShaderParams (allocation-free)
 };
 bool chroma_env_fog(const ChromaEnvHost& host, ChromaFogTarget& target);
-// Plain field writes only (any thread): _transition 0 and _transitionFogParams back to the default params
-// when they still show ours. The shader keeps its values until the game's next UpdateShaderParams.
+// Plain field write only (any thread): _transitionFogParams back to the default params when it still shows
+// ours. _transition is left to the next scene's OnEnable, which resets it and updates the shader.
 void chroma_env_fog_release(ChromaFogTarget& target);
 } // namespace BsdAdditive

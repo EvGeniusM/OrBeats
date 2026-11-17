@@ -793,7 +793,8 @@ bool chroma_env_prop_keys(const ChromaEnvHost& host, void* const* lights, uint16
 // -- C2 geometry (Chroma GeometryFactory, MaterialsManager) --
 // 2.04 RVAs of the overloads class_get_method_from_name cannot tell apart by argument count.
 static const uintptr_t kMaterialCtorShader = 0x2E1AB80, kMaterialSetFloatName = 0x2E20670;
-static ChromaMaterialCache g_materials;   // the run's Standard materials (GC handles; never destroyed)
+static ChromaMaterialCache g_materials;   // Standard materials kept across levels (GC handles); see chroma_material_find
+static uint32_t g_material_level = 0;     // stamps the levels that build geometry
 struct GeometryKit {
     void *shader, *material_class, *string_class, *renderer_type, *collider_type, *metallic, *keywords;
     const void *ctor, *set_keywords, *instancing, *gi, *color, *set_float, *create, *set_name, *set_layer, *shadows, *receive,
@@ -840,15 +841,22 @@ static void geometry_kit(Walk& w, const ChromaEnvHost& host, GeometryKit& k) {
 static void* geometry_material(Walk& w, GeometryKit& k, const ChromaMaterial& m) {
     const Api& a = w.a;
     const float none[4] = {0, 0, 0, 0};
-    ChromaMaterialCache::Item* item = chroma_material_find(g_materials, m.has_color ? m.rgba : none);
+    ChromaMaterialCache::Item* evicted = NULL;
+    ChromaMaterialCache::Item* item = chroma_material_find(g_materials, m.has_color ? m.rgba : none, g_material_level, evicted);
     if (!item) return NULL;
+    if (evicted && evicted->material) {   // an earlier level's colour: its objects are gone with their scene
+        void* args[1] = {evicted->material};
+        w.call(w.m.destroy, NULL, args, "Object.Destroy");
+        w.failed = false;   // a leaked material is not fatal
+        a.gchandle_free(evicted->handle); evicted->handle = 0; evicted->material = NULL;
+    }
     if (item->material && at<uintptr_t>(item->material, 0x10)) return item->material;   // alive (m_CachedPtr)
     if (item->handle) { a.gchandle_free(item->handle); item->handle = 0; item->material = NULL; }
     void* material = a.object_new(k.material_class);
     if (!material) return NULL;
     void* args[2] = {k.shader, NULL};
     w.call(k.ctor, material, args, "Material..ctor(Shader)");
-    bool on = true; int32_t gi = 2; float metallic = 0.0f; float color[4]; memcpy(color, item->rgba, sizeof(color));
+    bool on = true; int32_t gi = kChromaStandardGiFlags; float metallic = 0.0f; float color[4]; memcpy(color, item->rgba, sizeof(color));
     args[0] = k.keywords; w.call(k.set_keywords, material, args, "Material.set_shaderKeywords");
     args[0] = &on; w.call(k.instancing, material, args, "Material.set_enableInstancing");
     args[0] = &gi; w.call(k.gi, material, args, "Material.set_globalIlluminationFlags");
@@ -871,6 +879,14 @@ static bool create_geometry(Walk& w, const GeometryKit& k, const ChromaEnvEntry&
     int32_t type = e.geometry_type; void* args[2] = {&type, NULL};
     void* go = w.call(k.create, NULL, args, "GameObject.CreatePrimitive");
     if (!go || w.failed) return false;
+    // First into the map's environment scene: whatever fails next, the object goes with the level.
+    int32_t scene = k.scene; args[0] = go; args[1] = &scene;
+    w.call(k.move, NULL, args, "SceneManager.MoveGameObjectToScene");
+    if (w.failed) {   // stays in the active scene: remove it, keep the reason for the log
+        const char* what = w.what; w.failed = false;
+        args[0] = go; w.call(w.m.destroy, NULL, args, "Object.Destroy");
+        w.failed = true; w.what = what; return false;
+    }
     args[0] = a.string_new(kChromaGeometryNames[e.geometry_type]); w.call(k.set_name, go, args, "Object.set_name");
     int32_t layer = 14; args[0] = &layer; w.call(k.set_layer, go, args, "GameObject.set_layer");
     void* renderer = first_component(w, go, k.renderer_type);
@@ -884,8 +900,6 @@ static bool create_geometry(Walk& w, const GeometryKit& k, const ChromaEnvEntry&
         void* collider = first_component(w, go, k.collider_type);
         if (collider && !w.failed) { args[0] = collider; w.call(w.m.destroy, NULL, args, "Object.Destroy"); }
     }
-    int32_t scene = k.scene; args[0] = go; args[1] = &scene;
-    if (scene && !w.failed) w.call(k.move, NULL, args, "SceneManager.MoveGameObjectToScene");
     void* transform = w.failed ? NULL : w.call(w.m.transform, go, NULL, "GameObject.get_transform");
     if (!transform || w.failed) return false;
     ChromaEnvLines::Ref ref = {transform, go, 0};
@@ -893,9 +907,9 @@ static bool create_geometry(Walk& w, const GeometryKit& k, const ChromaEnvEntry&
     return apply_one(w, e, ref, s);
 }
 void chroma_env_fog_release(ChromaFogTarget& t) {
-    if (!t.so) return;
-    at<float>(t.so, 0x1C) = 0.0f;                                         // BloomFogSO._transition
-    if (t.params && at<void*>(t.so, 0x30) == t.params) at<void*>(t.so, 0x30) = at<void*>(t.so, 0x28);   // _transitionFogParams
+    // _transition stays: the next scene's BloomFogEnvironment.OnEnable sets it to 0 AND updates the shader only
+    // when it is not 0 already (2.04 disassembly); writing 0 here would leave this level's fog in the shader.
+    if (t.so && t.params && at<void*>(t.so, 0x30) == t.params) at<void*>(t.so, 0x30) = at<void*>(t.so, 0x28);   // _transitionFogParams
 }
 bool chroma_env_fog(const ChromaEnvHost& host, ChromaFogTarget& t) {
     if (!lookup_ready(host)) return false;
@@ -981,6 +995,7 @@ bool chroma_env_apply(const ChromaEnvHost& host, const ChromaChart& chart, bool 
     GeometryKit kit; memset(&kit, 0, sizeof(kit)); void* mats[kChromaMaxMaterials]; memset(mats, 0, sizeof(mats));
     const uint64_t geometry_start = sceKernelGetProcessTime(); bool geometry_on = false; unsigned mats_ok = 0;
     if (loaded && geometry_total) {
+        ++g_material_level;
         geometry_kit(w, host, kit);
         for (size_t i = 0; kit.ok && i < w.lines.count && !kit.scene && !w.failed; ++i) {   // the map's environment scene
             void* go = w.lines.refs[i].object; int32_t handle = 0; char scene[64];

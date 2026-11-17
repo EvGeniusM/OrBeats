@@ -32,17 +32,26 @@ static void anim_targets() {
 static void materials() {
     static ChromaMaterialCache cache; memset(&cache, 0, sizeof(cache));
     const float none[4] = {0, 0, 0, 0}, red[4] = {1, 0, 0, 1}, red_half[4] = {1, 0, 0, 0.5f};
-    ChromaMaterialCache::Item* a = chroma_material_find(cache, none);
-    assert(a && cache.count == 1 && !a->material && !memcmp(a->rgba, none, sizeof(none)));
+    ChromaMaterialCache::Item* evicted = NULL;
+    ChromaMaterialCache::Item* a = chroma_material_find(cache, none, 1, evicted);
+    assert(a && cache.count == 1 && !a->material && !memcmp(a->rgba, none, sizeof(none)) && !evicted && a->level == 1);
     a->material = (void*)0x10;
-    assert(chroma_material_find(cache, none) == a && cache.count == 1);   // the same colour: the same material
-    ChromaMaterialCache::Item* b = chroma_material_find(cache, red);
+    assert(chroma_material_find(cache, none, 1, evicted) == a && cache.count == 1 && !evicted);   // the same colour: the same material
+    ChromaMaterialCache::Item* b = chroma_material_find(cache, red, 1, evicted);
     assert(b && b != a && cache.count == 2 && !b->material && b->rgba[0] == 1);
-    assert(chroma_material_find(cache, red_half) != b && cache.count == 3);   // all four floats count
-    for (int i = 3; i < kChromaMaxMaterials; ++i) { float c[4] = {(float)i, 0, 0, 1}; assert(chroma_material_find(cache, c)); }
+    assert(chroma_material_find(cache, red_half, 1, evicted) != b && cache.count == 3);   // all four floats count
+    for (int i = 3; i < kChromaMaxMaterials; ++i) { float c[4] = {(float)i, 0, 0, 1}; assert(chroma_material_find(cache, c, 1, evicted)); }
     assert(cache.count == kChromaMaxMaterials);
-    float extra[4] = {99, 0, 0, 1}; assert(!chroma_material_find(cache, extra));   // full: no material
-    assert(chroma_material_find(cache, red) == b);                                // known colours still resolve
+    float extra[4] = {99, 0, 0, 1}; assert(!chroma_material_find(cache, extra, 1, evicted) && !evicted);   // full within one level
+    assert(chroma_material_find(cache, red, 1, evicted) == b);                                         // known colours still resolve
+    // A later level: the oldest entry this level has not used is reused; its material is handed back to destroy.
+    assert(chroma_material_find(cache, red, 2, evicted) == b && b->level == 2 && !evicted);           // used again: kept, stamped
+    ChromaMaterialCache::Item* c = chroma_material_find(cache, extra, 2, evicted);
+    assert(c == a && evicted == a && cache.count == kChromaMaxMaterials);   // `a` (level 1) goes; the caller frees its material first
+    assert(!memcmp(c->rgba, extra, sizeof(extra)) && c->level == 2 && c->material == (void*)0x10);   // caller sees the old material
+    c->material = NULL;
+    assert(chroma_material_find(cache, extra, 2, evicted) == c && !evicted);
+    assert(kChromaStandardGiFlags == 1);   // MaterialGlobalIlluminationFlags.RealtimeEmissive (2.04 dump), as Chroma
     assert(kChromaStandardKeywordCount == 24 && !strcmp(kChromaStandardKeywords[0], "DIFFUSE") &&
            !strcmp(kChromaStandardKeywords[7], "MULTIPLY_REFLECTIONS") && !strcmp(kChromaStandardKeywords[23], "_SMOOTHNESS_TEXTURE_NONE"));
     for (int i = 0; i < kChromaStandardKeywordCount; ++i) for (int j = 0; j < i; ++j) assert(strcmp(kChromaStandardKeywords[i], kChromaStandardKeywords[j]));
