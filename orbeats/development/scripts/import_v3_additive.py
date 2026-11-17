@@ -241,7 +241,8 @@ def import_song(source, output, ffmpeg='ffmpeg', chroma=False):
     # 5 = + environment copies `duplicate` (ORB_CHROMA_V5), 6 = + per-light `lightID` (ORB_CHROMA_V6),
     # 7 = + TubeBloomPrePassLight/BloomFogEnvironment components (ORB_CHROMA_V7).
     # 8 = + ILightWithId lightID/type, V2 _lightID, live light keys (ORB_CHROMA_V8).
-    level = chroma if chroma in (2, 3, 4, 5, 6, 7, 8) else 1
+    # 9 = + bomb colours, note spawn effect, V2 _propID (ORB_CHROMA_V9).
+    level = chroma if chroma in (2, 3, 4, 5, 6, 7, 8, 9) else 1
     chroma_ok = False
     if chroma:
         # A Chroma requirement is honored only when every installed chart uses

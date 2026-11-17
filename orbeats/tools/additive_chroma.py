@@ -41,6 +41,7 @@ MAGIC_V3 = b"BSDACHR3"
 MAGIC_V4 = b"BSDACHR4"
 MAGIC_V5 = b"BSDACHR5"
 MAGIC_V6 = b"BSDACHR6"
+MAGIC_V7 = b"BSDACHR7"
 # 16 MiB: 34aa3 KDA is 9.7 MiB (four identical 40k-event light shows).
 MAX_BYTES = 16 << 20
 LIMIT = 200_000
@@ -87,7 +88,13 @@ MAX_NAME = 32
 FLAG_COLOR, FLAG_DIRECTION, FLAG_LOCK, FLAG_SPEED, FLAG_STEP, FLAG_PROP = 1, 2, 4, 8, 16, 32
 FLAG_ROTATION, FLAG_RESET, FLAG_COUNTER_SPIN, FLAG_NAME = 64, 128, 256, 512
 FLAG_GRADIENT = 1024
+FLAG_PROP_ID = 2048  # BSDACHR7: V2 `_propID` groups follow the lights list
 FLAG_MASK = 2047
+# Level 9 (stage 5d, ORB_CHROMA_V9, "BSDACHR7"): bomb colours, the note spawn effect, V2 `_propID`.
+SPAWN_KEYS_V3, SPAWN_KEYS_V2 = frozenset({"spawnEffect"}), frozenset({"_disableSpawnEffect"})
+PROP_KEYS_V2 = frozenset({"_propID"})
+BOMB_KIND, BOMB_COLOR_TYPE = 3, 255
+NOTE_HAS_COLOR, NOTE_HAS_SPAWN, NOTE_SPAWN_ON = 1, 2, 4
 # Level 3 (stage 4c): V2 light gradients, played by the game's own ColorTween.
 GRADIENT_KEYS_V2 = frozenset({"_lightGradient"})
 GRADIENT_FIELDS = frozenset({"_duration", "_startColor", "_endColor", "_easing"})
@@ -186,6 +193,26 @@ def _custom(entry, legacy):
     return custom
 
 
+def _spawn_flags(custom, legacy):
+    """Chroma ChromaNoteData.SpawnEffect: V3 spawnEffect, V2 !_disableSpawnEffect -> note flags 2 (+4 when on)."""
+    key = "_disableSpawnEffect" if legacy else "spawnEffect"
+    if key not in custom:
+        return 0
+    value = custom[key]
+    if type(value) is not bool:
+        raise ValueError("invalid Chroma spawn effect " + key)
+    on = not value if legacy else value
+    return NOTE_HAS_SPAWN | (NOTE_SPAWN_ON if on else 0)
+
+
+def _prop_ids(value):
+    """V2 `_propID`: an int >= 0 or a list of them (Chroma casts each to int); duplicates kept once, in order."""
+    ids = value if isinstance(value, list) else [value]
+    if not ids or len(ids) > MAX_LIGHTS or any(type(i) is not int or not 0 <= i <= 0xFFFF for i in ids):
+        raise ValueError("invalid Chroma propID")
+    return list(dict.fromkeys(ids))
+
+
 def _light_ids(value):
     ids = value if isinstance(value, list) else [value]
     if len(ids) > MAX_LIGHTS or any(type(i) is not int or not 0 <= i <= 0xFFFF for i in ids):
@@ -208,8 +235,13 @@ def unsupported_keys(chart, level=1):
                 continue
             custom = _custom(entry, legacy)
             place, allowed = group, EVENT_KEYS | LIGHT_KEYS | IGNORED_EVENT_KEYS | effect_keys if group == "event" else OBJECT_KEYS
+            spawn = (SPAWN_KEYS_V2 if legacy else SPAWN_KEYS_V3) if level >= 9 else frozenset()
+            if group == "event" and legacy and level >= 9:
+                allowed = allowed | PROP_KEYS_V2
+            if group == "note":
+                allowed = allowed | spawn
             if group == "bomb" or (legacy and group == "note" and entry.get("_type") == 3):
-                place, allowed = "bomb", frozenset()
+                place, allowed = "bomb", (OBJECT_KEYS | spawn) if level >= 9 else frozenset()
             elif legacy and group == "event" and entry.get("_type") in (14, 15):
                 place, allowed = "rotation", frozenset()
             found.update(place + "." + k for k in custom if k not in allowed)
@@ -498,21 +530,36 @@ def _events(chart, legacy, seconds, level=1, scene=None, keys=False):
             for e in chart.get("basicBeatmapEvents") or []
         ]
     order = sorted(range(len(rows)), key=lambda i: _number(rows[i][0], "event beat"))  # stable
-    ids_of = {}
+    ids_of, props_of = {}, {}
     for i in order:
         beat, kind, value, custom, color_key, light_key = rows[i]
         if type(kind) is not int or type(value) is not int:
             raise ValueError("invalid event type or value")
+        if legacy and level >= 9 and "_propID" in custom:
+            props = _prop_ids(custom["_propID"])
+            if kind in LIGHT_TYPES:
+                props_of[i] = props   # Chroma: propID wins over lightID; other types never read it
         if light_key in custom:
             ids_of[i] = _light_ids(custom[light_key])
     # Level 6: types 0-4 with any lightID get a record for EVERY event (the plugin
     # pairs live events with records in order at equal times) and the light indices.
+    for i in props_of:
+        ids_of.pop(i, None)
     light_types = set()
     if level >= 6 and scene is not None:
         for kind in LIGHT_TYPES & {rows[i][1] for i in ids_of}:
+            if any(rows[i][1] == kind for i in props_of):
+                continue   # lights and groups mixed in one type: whole groups, as when fades disagree
             sequence = [(rows[i][2], ids_of.get(i)) for i in order if rows[i][1] == kind]
             if fades_agree(sequence):
                 light_types.add(kind)
+    # Level 9: groups partition the type's lights, so a group stands for a light in the fade check.
+    prop_types = set()
+    for kind in {rows[i][1] for i in props_of}:
+        if any(rows[i][1] == kind for i in ids_of):
+            continue
+        if fades_agree([(rows[i][2], props_of.get(i)) for i in order if rows[i][1] == kind]):
+            prop_types.add(kind)
     table = light_table(scene)
     counters, out = {}, []
     for i in order:
@@ -532,7 +579,10 @@ def _events(chart, legacy, seconds, level=1, scene=None, keys=False):
         if legacy and level >= 3 and custom.get("_lightGradient") is not None:
             gradient = _gradient(custom["_lightGradient"], beat, seconds)
             flags |= FLAG_GRADIENT
-        if flags or (fields and not _neutral(fields)) or kind in light_types:
+        props = props_of.get(i) if kind in prop_types else None
+        if props:
+            flags |= FLAG_PROP_ID
+        if flags or (fields and not _neutral(fields)) or kind in light_types or kind in prop_types:
             record = dict(
                 type=kind,
                 index=counters[kind],
@@ -545,6 +595,8 @@ def _events(chart, legacy, seconds, level=1, scene=None, keys=False):
                 record.update(flags=flags, **fields)
             if gradient:
                 record["gradient"] = gradient
+            if props:
+                record["prop_ids"] = props
             out.append(record)
     out.sort(key=lambda e: (e["type"], e["index"]))
     return out
@@ -560,15 +612,21 @@ def extract(chart, seconds, level=1, scene=None):
 
     def note(entry, x, y, c, beat, kind, key):
         custom = _custom(entry, legacy)
-        if key in custom:
-            notes.append(
-                dict(time=float(seconds(beat)), x=x, y=y, color_type=c, kind=kind, rgba=color(custom[key]))
-            )
+        flags = _spawn_flags(custom, legacy) if level >= 9 and kind in (0, BOMB_KIND) else 0
+        if key in custom or flags:
+            record = dict(time=float(seconds(beat)), x=x, y=y, color_type=c, kind=kind)
+            if key in custom:
+                record["rgba"] = color(custom[key])
+            if flags:
+                record["flags"] = flags
+            notes.append(record)
 
     if legacy:
         for n in chart.get("_notes") or []:
             if n.get("_type") in (0, 1):
                 note(n, n.get("_lineIndex", 0), n.get("_lineLayer", 0), n["_type"], n.get("_time", 0), 0, "_color")
+            elif n.get("_type") == 3 and level >= 9:
+                note(n, n.get("_lineIndex", 0), n.get("_lineLayer", 0), BOMB_COLOR_TYPE, n.get("_time", 0), BOMB_KIND, "_color")
         wall_rows = [
             (w, w.get("_time", 0), w.get("_lineIndex", 0), 2 if w.get("_type") == 1 else 0,
              w.get("_width", 0), 3 if w.get("_type") == 1 else 5, w.get("_duration", 0), "_color")
@@ -578,6 +636,8 @@ def extract(chart, seconds, level=1, scene=None):
         for key, kind in (("colorNotes", 0), ("sliders", 1), ("burstSliders", 2)):
             for n in chart.get(key) or []:
                 note(n, n.get("x", 0), n.get("y", 0), n.get("c", 0), n.get("b", 0), kind, "color")
+        for n in (chart.get("bombNotes") or []) if level >= 9 else []:
+            note(n, n.get("x", 0), n.get("y", 0), BOMB_COLOR_TYPE, n.get("b", 0), BOMB_KIND, "color")
         wall_rows = [
             (w, w.get("b", 0), w.get("x", 0), w.get("y", 0), w.get("w", 0), w.get("h", 0), w.get("d", 0), "color")
             for w in chart.get("obstacles") or []
@@ -648,7 +708,7 @@ def _v2_needed(charts):
 
 def _event_v2(e):
     flags = e.get("flags", FLAG_COLOR)
-    if type(flags) is not int or flags & ~FLAG_MASK:
+    if type(flags) is not int or flags & ~(FLAG_MASK | FLAG_PROP_ID):
         raise ValueError("invalid Chroma event flags")
     out = struct.pack("<H", flags)
     out += _rgba(e["rgba"] if flags & FLAG_COLOR else [0.0, 0.0, 0.0, 0.0])
@@ -781,6 +841,13 @@ def _chart(item, version=1):
         out += struct.pack("<BI", kind, index) + time + struct.pack("<i", e["value"])
         out += _event_v2(e) if version >= 2 else _rgba(e["rgba"])
         out += struct.pack("<H", len(lights)) + b"".join(struct.pack("<H", i) for i in lights)
+        props = e.get("prop_ids")
+        if bool(props) != bool(e.get("flags", 0) & FLAG_PROP_ID) or (props and version < 7):
+            raise ValueError("Chroma propID without its flag or BSDACHR7")
+        if props:
+            if len(props) > MAX_LIGHTS or any(type(i) is not int or not 0 <= i <= 0xFFFF for i in props):
+                raise ValueError("invalid Chroma propID")
+            out += struct.pack("<H", len(props)) + b"".join(struct.pack("<H", i) for i in props)
     out += struct.pack("<I", len(notes))
     previous = 0.0
     for n in notes:
@@ -788,9 +855,22 @@ def _chart(item, version=1):
         if n["time"] < previous:
             raise ValueError("notes are not sorted by time")
         previous = n["time"]
-        if n["color_type"] not in (0, 1) or type(n["color_type"]) is not int or n["kind"] not in (0, 1, 2):
+        kind, ctype = n["kind"], n["color_type"]
+        if type(ctype) is not int or type(kind) is not int or (
+                (kind, ctype) != (BOMB_KIND, BOMB_COLOR_TYPE) and (ctype not in (0, 1) or kind not in (0, 1, 2))):
             raise ValueError("invalid note color type or kind")
-        out += time + bytes([_u8(n["x"], "note x"), _u8(n["y"], "note y"), n["color_type"], n["kind"]]) + _rgba(n["rgba"])
+        flags = n.get("flags", 0)
+        has_rgba = "rgba" in n
+        if (type(flags) is not int or flags & ~(NOTE_HAS_SPAWN | NOTE_SPAWN_ON) or (flags & NOTE_SPAWN_ON and not flags & NOTE_HAS_SPAWN)
+                or not (has_rgba or flags)):
+            raise ValueError("invalid Chroma note flags")
+        if version < 7 and (flags or kind == BOMB_KIND):
+            raise ValueError("Chroma bombs and spawn effects need a BSDACHR7 sidecar")
+        out += time + bytes([_u8(n["x"], "note x"), _u8(n["y"], "note y"), ctype, kind])
+        if version >= 7:
+            out += bytes([flags | (NOTE_HAS_COLOR if has_rgba else 0)])
+        if has_rgba:
+            out += _rgba(n["rgba"])
     out += struct.pack("<I", len(walls))
     previous = 0.0
     for w in walls:
@@ -849,7 +929,9 @@ def encode(level_id, charts):
     components = any(e.get("components") for e in entries)
     lights = any(c.get("light_table") is not None for c in charts) or any(
         k.startswith(LIGHT_COMPONENT + ".") for e in entries for k in (e.get("components") or {}))
-    version = (6 if lights else 5 if components else 4 if copies else 3 if any(blocks)
+    level9 = any(n.get("kind") == BOMB_KIND or n.get("flags") for c in charts for n in c.get("notes") or []) or any(
+        e.get("prop_ids") or e.get("flags", 0) & FLAG_PROP_ID for c in charts for e in c.get("events") or [])
+    version = (7 if level9 else 6 if lights else 5 if components else 4 if copies else 3 if any(blocks)
                else 2 if _v2_needed(charts) else 1)
     seen, body = set(), bytearray()
     ident = level_id.encode("ascii")
@@ -862,7 +944,7 @@ def encode(level_id, charts):
             raise ValueError("duplicate Chroma chart")
         seen.add((mode, difficulty))
         body += bytes([mode, difficulty]) + _chart(item, version)
-    magic = {1: MAGIC, 2: MAGIC_V2, 3: MAGIC_V3, 4: MAGIC_V4, 5: MAGIC_V5, 6: MAGIC_V6}[version]
+    magic = {1: MAGIC, 2: MAGIC_V2, 3: MAGIC_V3, 4: MAGIC_V4, 5: MAGIC_V5, 6: MAGIC_V6, 7: MAGIC_V7}[version]
     data = magic + struct.pack("<IQ", len(body), checksum(body)) + bytes(body)
     if len(data) > MAX_BYTES:
         raise ValueError("Chroma sidecar exceeds 16 MiB")

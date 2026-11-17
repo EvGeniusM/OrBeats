@@ -261,7 +261,7 @@ def binary_version(blob):
     return next(iter(matches)).decode("ascii") if len(matches) == 1 else None
 
 
-CHROMA_LEVELS = 8
+CHROMA_LEVELS = 9
 
 
 def chroma_level(blob):
@@ -313,7 +313,7 @@ def plugin_status(config, artifact):
             "available_version": binary_version(candidate), "version_source": "binary" if version else "unknown",
             "active_elf_sha256": digest, "capability_matches": capability_matches,
             "declared_version_matches": version_matches, "max_songs": count,
-            "chroma": bool(capability_matches and version_matches and cap.get("chroma") in (1, 2, 3, 4, 5, 6, 7, 8)),
+            "chroma": bool(capability_matches and version_matches and cap.get("chroma") in (1, 2, 3, 4, 5, 6, 7, 8, 9)),
             "registration": registration, "runtime_verified": False}
 
 

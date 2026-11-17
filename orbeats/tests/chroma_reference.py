@@ -111,3 +111,18 @@ def reference_sidecar_v6() -> bytes:
     records = additive_chroma.extract(chart, lambda beat: beat * 0.5, 8, "BigMirrorEnvironment")
     records["environment"] = dict(name="BigMirrorEnvironment", entries=records["environment"])
     return additive_chroma.encode(LEVEL_ID, [dict(mode=0, difficulty=4, **records)])
+
+
+def reference_sidecar_v7() -> bytes:
+    """Level 9: Standard/ExpertPlus, no environment. Notes: red bomb (1.0 s, x 3, y 1); bomb without a colour
+    whose spawnEffect is true (1.5 s, x 1, y 0, flags 6); a blue note whose spawn effect is off (0.5 s, flags 2|1).
+    Events: type 1 V2 `_propID` [2, 0] at 0.5 s (value 1), then a plain type-1 event at 1.0 s."""
+    chart = {"_version": "2.2.0",
+             "_notes": [{"_time": 2, "_lineIndex": 3, "_lineLayer": 1, "_type": 3, "_customData": {"_color": [1, 0, 0]}},
+                        {"_time": 3, "_lineIndex": 1, "_lineLayer": 0, "_type": 3, "_customData": {"_disableSpawnEffect": False}},
+                        {"_time": 1, "_lineIndex": 0, "_lineLayer": 2, "_type": 1, "_cutDirection": 0,
+                         "_customData": {"_color": [0, 0, 1], "_disableSpawnEffect": True}}],
+             "_events": [{"_time": 1, "_type": 1, "_value": 1, "_customData": {"_propID": [2, 0]}},
+                         {"_time": 2, "_type": 1, "_value": 0}]}
+    records = additive_chroma.extract(chart, lambda beat: beat * 0.5, 9)
+    return additive_chroma.encode(LEVEL_ID, [dict(mode=0, difficulty=4, **records)])
