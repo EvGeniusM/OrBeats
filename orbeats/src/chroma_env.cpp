@@ -790,6 +790,56 @@ bool chroma_env_prop_keys(const ChromaEnvHost& host, void* const* lights, uint16
     }
     return true;
 }
+void chroma_env_fog_release(ChromaFogTarget& t) {
+    if (!t.so) return;
+    at<float>(t.so, 0x1C) = 0.0f;                                         // BloomFogSO._transition
+    if (t.params && at<void*>(t.so, 0x30) == t.params) at<void*>(t.so, 0x30) = at<void*>(t.so, 0x28);   // _transitionFogParams
+}
+bool chroma_env_fog(const ChromaEnvHost& host, ChromaFogTarget& t) {
+    if (!lookup_ready(host)) return false;
+    const Api& a = *host.api; const PaletteApis& c = *host.classes;
+    Walk w(a, c, host.log);
+    void* resources = palette_class(a, c, "UnityEngine", "Resources"); void* object_class = palette_class(a, c, "UnityEngine", "Object");
+    void* so_class = palette_class(a, c, "", "BloomFogSO"); void* params_class = palette_class(a, c, "", "BloomFogEnvironmentParams");
+    w.m.find_all = w.method(resources, "FindObjectsOfTypeAll", 1);
+    w.m.clone_single = w.method(object_class, "Internal_CloneSingle", 1);
+    w.m.destroy = w.method(object_class, "Destroy", 1);
+    if (!t.update && so_class) {
+        void* code = NULL; const void* info = NULL;
+        if (compiled(a, so_class, "UpdateShaderParams", code, info, 0)) { t.update = code; t.update_mi = info; }
+    }
+    const bool layout = so_class && params_class && field(a, so_class, "_transition", 0x1C) && field(a, so_class, "_defaultFogParams", 0x28) &&
+        field(a, so_class, "_transitionFogParams", 0x30) && field(a, params_class, "attenuation", 0x18) && field(a, params_class, "offset", 0x1C) &&
+        field(a, params_class, "heightFogStartY", 0x20) && field(a, params_class, "heightFogHeight", 0x24) &&
+        field(a, object_class, "m_CachedPtr", 0x10);
+    if (w.failed || !layout || !t.update) {
+        host.log(w.failed ? "[CHROMA FOG] off: Unity methods missing" : "[CHROMA FOG] off: BloomFogSO / BloomFogEnvironmentParams layout differs");
+        return false;
+    }
+    if (t.params) {   // the previous level's copy: the game's OnEnable no longer shows it; destroy it now (main thread)
+        chroma_env_fog_release(t);
+        void* old = t.params; t.params = NULL;
+        void* args[1] = {old};
+        w.call(w.m.destroy, NULL, args, "Object.Destroy");
+        a.gchandle_free(t.handle); t.handle = 0;
+        if (w.failed) w.failed = false;   // a leaked copy is not fatal
+    }
+    void* all = w.find_all(so_class);
+    const uintptr_t n = all && !w.failed ? a.array_length(all) : 0;
+    void* so = NULL;
+    for (uintptr_t i = 0; i < n && !so; ++i) { void* item = component_at(all, i); if (item && at<void*>(item, 0x28)) so = item; }
+    if (!so) { host.log(w.failed ? "[CHROMA FOG] off: Resources.FindObjectsOfTypeAll threw" : "[CHROMA FOG] off: no BloomFogSO with default params"); return false; }
+    void* args[1] = {at<void*>(so, 0x28)};
+    void* copy = w.call(w.m.clone_single, NULL, args, "Object.Internal_CloneSingle");
+    if (!copy || w.failed) { host.log("[CHROMA FOG] off: copying the default fog params failed"); return false; }
+    t.handle = a.gchandle_new(copy, true);
+    if (!t.handle) { host.log("[CHROMA FOG] off: no GC handle for the fog params"); return false; }
+    t.so = so; t.params = copy;
+    at<void*>(so, 0x30) = copy;   // as the game's own OnEnable stores it (plain store)
+    char line[160]; snprintf(line, sizeof(line), "[CHROMA FOG] armed: own params on BloomFogSO (%lu found)", (unsigned long)n);
+    host.log(line);
+    return true;
+}
 bool chroma_env_apply(const ChromaEnvHost& host, const ChromaChart& chart, bool left_handed) {
     if (!lookup_ready(host)) return false;
     Walk w(*host.api, *host.classes, host.log); Collected got;

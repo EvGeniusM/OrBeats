@@ -35,6 +35,7 @@
 #include "additive_chroma_lights.h"
 #include "additive_chroma_bombs.h"
 #include "additive_chroma_anim.h"
+#include "additive_chroma_fog.h"
 #include "additive_song_packs.h"
 #include "additive_probe_level.h"
 #include "additive_palette.h"
@@ -180,9 +181,17 @@ static ChromaAnim g_anim;
 static bool g_anim_level = false, g_anim_ready = false;   // level: the chart animates; ready: bound, under the limit
 struct AnimStats { uint64_t hook_us, hook_max_us, ticks; unsigned writes, rings, boxes, gone, parts_full; };
 static AnimStats g_astats;
+// C2 (level 11): the V2 fog track drives the level's own fog params (needs g_anim for the values).
+static ChromaFog g_fog; static ChromaFogTarget g_fog_target;   // target kept across levels: its copy dies on the next arm
+static bool g_fog_level = false, g_fog_ready = false;
+struct FogStats { unsigned writes; bool transition; };
+static FogStats g_fstats;
 static void say(const char* text) { if (g_log) g_log(text); }
 static void chroma_release(void* block);   // sidecar memory, below
-static void anim_stop() { g_anim_level = g_anim_ready = false; g_anim.free(chroma_release); }
+static void anim_stop() {
+    g_anim_level = g_anim_ready = false; g_anim.free(chroma_release);
+    g_fog_level = g_fog_ready = false; g_fog.reset(); chroma_env_fog_release(g_fog_target);
+}
 static void broken(const char* what) {
     if (g_broken) return;
     anim_stop();
@@ -312,6 +321,13 @@ static void report_props() {
              "whole groups (before the groups were built %u, groups unavailable %u)", g_level, t.events, t.selected, t.outside, t.early, t.failed);
     say(line);
 }
+static void report_fog() {
+    if (!g_level[0] || !g_fog_level) return;
+    char line[160];
+    snprintf(line, sizeof(line), "[CHROMA FOG] %s: track %u, writes %u, transition %s%s", g_level, (unsigned)g_fog.track, g_fstats.writes,
+             g_fstats.transition ? "on" : "off", g_fog_ready ? "" : " (not running)");
+    say(line);
+}
 static void report_anim() {
     if (!g_level[0] || !g_anim_level) return;
     const AnimStats& t = g_astats; char line[320];
@@ -323,7 +339,7 @@ static void report_anim() {
     say(line);
 }
 static void report_effects() {
-    report_lights(); report_bombs(); report_spawn(); report_props(); report_anim();
+    report_lights(); report_bombs(); report_spawn(); report_props(); report_anim(); report_fog();
     const EffectStats& t = g_stats;
     if (!g_level[0] || !(t.ring | t.ring_filtered | t.ring_fallback | t.step | t.step_fallback | t.pair | t.pair_fallback | t.single | t.single_fallback |
                          t.gradient | t.gradient_off | t.gradient_fallback)) return;
@@ -378,7 +394,7 @@ static void start_level(void* setup) {
     g_keys_level = false; g_mark_count = 0;
     g_prop_level = false; memset(g_prop_ready, 0, sizeof(g_prop_ready)); memset(&g_pstats, 0, sizeof(g_pstats));
     g_claimed_event = NULL; g_claimed_record = NULL;
-    anim_stop(); memset(&g_astats, 0, sizeof(g_astats)); g_targets.count = g_targets.over = 0;
+    anim_stop(); memset(&g_astats, 0, sizeof(g_astats)); memset(&g_fstats, 0, sizeof(g_fstats)); g_targets.count = g_targets.over = 0;
     g_session.end(chroma_release); g_diag_events = 0; g_diag_lights = 0; reset_effect_state(); g_left_handed = false;
     g_offsets.ring_count = g_offsets.box_count = 0; g_offsets.full = 0; g_ring_logged = false;   // the previous level's objects are gone
     if (g_broken || !setup) return;
@@ -439,6 +455,10 @@ static void start_level(void* setup) {
         g_anim_level = g_anim.init(g_session.chart, chroma_alloc);
         if (!g_anim_level) { g_anim.free(chroma_release); say("[CHROMA ANIM] out of memory; environment tracks do not animate"); }
     } else if (chart.anim_count) say("[CHROMA ANIM] ring/box hooks unavailable; environment tracks do not animate");
+    if (chart.fog_track != kChromaNoFogTrack) {
+        g_fog.init(g_session.chart); g_fog_level = g_anim_level && g_fog.armed;
+        if (!g_fog_level) say("[CHROMA FOG] off: no animation core for this level; fog stays the game's");
+    }
     snprintf(line, sizeof(line), "[CHROMA] id=%s mode=%s difficulty=%d events=%u notes=%u walls=%u light ids=%u%s%s%s%s", id, kModes[mode], key.difficulty,
              chart.event_count, chart.note_count, chart.wall_count, chart.light_id_count, g_lights_level ? " (per light)" : "",
              g_keys_level ? " (keys, live table)" : "", g_left_handed ? " left-handed" : "", g_anim_level ? " (animated tracks)" : "");
@@ -1154,11 +1174,22 @@ static void anim_follow_parts(const ChromaAnimBinding& b, const ChromaAnimPose& 
         }
     }
 }
+// C2: the fog track's changed values into the own params, _transition 1, then the compiled UpdateShaderParams
+// (BloomFogSO.set_transition only updates the shader when the value changes; 2.04 disassembly).
+static void fog_write() {
+    void* so = g_fog_target.so; void* params = g_fog_target.params;
+    if (!so || !params || !peek<uintptr_t>(params, 0x10)) { g_fog_ready = false; return; }   // destroyed under us
+    for (int k = 0; k < kChromaFogValues; ++k) if (g_fog.has & (1 << k)) poke<float>(params, 0x18 + 4 * k, g_fog.values[k]);
+    poke<float>(so, 0x1C, 1.0f);
+    ((void (*)(void*, const void*))g_fog_target.update)(so, g_fog_target.update_mi);
+    ++g_fstats.writes; g_fstats.transition = true;
+}
 static void anim_tick(float now) {
     const uint64_t start = sceKernelGetProcessTime();
     const ChromaEnvOffsets& o = g_offsets;
     g_anim.advance(now);
-    for (uint32_t i = 0; i < g_targets.count; ++i) {
+    if (g_fog_ready) { g_fog.tick(g_anim, now); if (g_fog.dirty) fog_write(); }
+    for (uint32_t i = 0; g_anim_ready && i < g_targets.count; ++i) {
         ChromaAnimBinding& b = g_targets.items[i];
         if (!b.n || !chroma_anim_touched(b, g_anim.dirty, g_anim.tracks)) continue;
         if (peek<uintptr_t>(b.transform, 0x10) != b.native) { b.n = 0; ++g_astats.gone; continue; }   // destroyed or reused
@@ -1190,7 +1221,10 @@ static void anim_arm() {
         say(line); return;
     }
     g_anim_ready = g_targets.count != 0;
-    if (!g_anim_ready) say("[CHROMA ANIM] no object on an animated track; nothing animates");
+    if (!g_anim_ready && !g_fog_level) say("[CHROMA ANIM] no object on an animated track; nothing animates");
+}
+static void fog_arm() {
+    if (g_fog_level) g_fog_ready = chroma_env_fog(g_env_host, g_fog_target);
 }
 static void time_update_hook(void* self, const void* method) {
     Detour_Stub(&g_env_detour, void (*)(void*, const void*), self, method);
@@ -1199,7 +1233,7 @@ static void time_update_hook(void* self, const void* method) {
         if (self == g_level_clock && clock_ok(self)) {
             const float now = peek<float>(self, 0x84);
             if (g_lights_level) lights_tick(now);
-            if (g_anim_ready) anim_tick(now);
+            if (g_anim_ready || g_fog_ready) anim_tick(now);
         }
     }
     if (g_bomb_sample && !g_bomb_original_known && !g_bomb_original_failed && !g_broken) bomb_capture();
@@ -1207,7 +1241,7 @@ static void time_update_hook(void* self, const void* method) {
     ++g_env_frames;
     // Only levels with a sidecar (session) change the scene; GradientBackground goes for every one, like Chroma.
     if (g_env_frames == kEnvApplyFrame && g_session.active && !g_broken) {
-        chroma_env_apply(g_env_host, g_session.chart, g_left_handed); props_build(); anim_arm();
+        chroma_env_apply(g_env_host, g_session.chart, g_left_handed); props_build(); anim_arm(); fog_arm();
         if (g_bomb_level) bomb_blocks_prepare();
     }
     if (g_env_frames == kEnvDumpFrame && g_env_dump) chroma_env_dump(g_env_host, kEnvDumpFolder);

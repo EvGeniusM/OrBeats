@@ -91,3 +91,8 @@ def test_animate_track_core_matches_the_python_reference(tmp_path):
     cases = tmp_path / "anim-cases.bin"
     cases.write_bytes(module.anim_cases())   # C1: easings, keyframes, repeat, interruption, mid-song start
     assert b"chroma anim ok" in subprocess.run([str(binary), str(cases)], check=True, capture_output=True).stdout
+
+
+def test_v2_fog_track_waits_for_assign_and_writes_only_changes(tmp_path):
+    binary = build(tmp_path, "_fog")
+    assert b"chroma fog ok" in subprocess.run([str(binary)], check=True, capture_output=True).stdout

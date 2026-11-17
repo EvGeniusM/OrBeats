@@ -314,4 +314,17 @@ bool chroma_env_apply(const ChromaEnvHost& host, const ChromaChart& chart, bool 
 // or kPropNone for a light that is not a Component (or NULL). Managed calls through runtime_invoke, exceptions caught;
 // call on a level load only (after chroma_env_apply). False: a Unity call failed (logged), keys unusable.
 bool chroma_env_prop_keys(const ChromaEnvHost& host, void* const* lights, uint16_t count, int32_t* keys);
+// C2 (level 11, V2 fog track, Heck FogAnimatorV2): the level's own BloomFogEnvironmentParams, a copy of
+// BloomFogSO._defaultFogParams put in BloomFogSO._transitionFogParams (_transition stays as it is until the
+// track's first value). The previous level's copy is destroyed first. The game's BloomFogEnvironment.OnEnable
+// sets _transition 0 and _transitionFogParams = its own params on every scene load (2.04 disassembly), so
+// neither survives the level. Call on the main thread after chroma_env_apply; false: logged, fog stays the game's.
+struct ChromaFogTarget {
+    void* so; void* params; uint32_t handle;     // params: GC handle `handle`
+    void* update; const void* update_mi;         // compiled BloomFogSO.UpdateShaderParams (allocation-free)
+};
+bool chroma_env_fog(const ChromaEnvHost& host, ChromaFogTarget& target);
+// Plain field writes only (any thread): _transition 0 and _transitionFogParams back to the default params
+// when they still show ours. The shader keeps its values until the game's next UpdateShaderParams.
+void chroma_env_fog_release(ChromaFogTarget& target);
 } // namespace BsdAdditive
