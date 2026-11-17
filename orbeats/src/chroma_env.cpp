@@ -5,7 +5,10 @@
 //  * 5a apply: GameObject.SetActive and Transform local scale / position /
 //    euler angles for the entries of the level's sidecar, once per level;
 //  * 5b copies: Object.Internal_CloneSingleWithParent for "duplicate" entries,
-//    lights of the copy registered with the original's LightWithIdManager.
+//    lights of the copy registered with the original's LightWithIdManager
+//    after every entry (5c4: Chroma registers them in Start);
+//  * 5c4 ILightWithId lightID/type: Chroma LightWithIdCustomizer through the
+//    manager's UnregisterLight/RegisterLight and List.Remove on the old list.
 // Ids follow Chroma's GameObjectInfo; known deviation: a root's index is
 // Transform.GetSiblingIndex (0 for scene roots on 2.04, HW8), not the
 // position in Scene.GetRootGameObjects. Stock environments have one root.
@@ -27,6 +30,7 @@ struct Methods {
     const void *clone, *active_in_hierarchy, *destroy, *register_light;                                     // apply only (5b)
     const void *get_local_position, *get_local_rotation, *get_local_scale, *component_transform;           // apply only (5c2)
     const void *clone_single, *mark_dirty, *set_fog_intensity, *update_fog;                                  // apply only (5c3)
+    const void *unregister_with, *register_with;                                                             // apply only (5c4) LightWithIdManager
 };
 struct Mark { void* object; unsigned flags; };
 // Shell sort by address and binary search: no libc qsort/bsearch imports.
@@ -62,11 +66,16 @@ struct Walk {
     void *ring_class, *box_class;
     void *tube_class, *fog_class, *fog_params_field, *fog_default_field, *fog_transition_field;   // 5c3; fields: FieldInfo
     bool components_ok;
+    void *light_type, *lights_type;   // 5c4: typeof(LightWithIdMonoBehaviour), typeof(LightWithIds)
+    bool lights_ok;                   // 5c4: their fields and the manager's methods check out
+    const ChromaEnvLightHooks* hooks;
+    void** pending; size_t pending_count;   // 5c4: copy lights to register after every entry
     Walk(const Api& api, const PaletteApis& classes, void (*l)(const char*))
         : a(api), c(classes), log(l), failed(false), what(""), marks(NULL), mark_count(0), mono_type(NULL), light_manager(NULL), with_components(false),
           offsets(NULL), ring_class(NULL), box_class(NULL), tube_class(NULL), fog_class(NULL), fog_params_field(NULL), fog_default_field(NULL),
-          fog_transition_field(NULL), components_ok(false) { memset(&m, 0, sizeof(m)); }
-    ~Walk() { free(marks); }
+          fog_transition_field(NULL), components_ok(false), light_type(NULL), lights_type(NULL), lights_ok(false), hooks(NULL), pending(NULL),
+          pending_count(0) { memset(&m, 0, sizeof(m)); }
+    ~Walk() { free(marks); free(pending); }
 
     void* call(const void* method, void* object, void** args, const char* label) {
         if (failed) return NULL;
@@ -106,10 +115,11 @@ struct Walk {
         return call(m.find_all, NULL, args, "Resources.FindObjectsOfTypeAll");
     }
     // MonoBehaviours of a GameObject (GetComponentsInChildren(type, true) when recursive): Component[].
-    void* behaviours(void* game_object, bool recursive) {
-        if (!mono_type || !game_object) { failed = true; what = "typeof(MonoBehaviour)"; return NULL; }
+    void* behaviours(void* game_object, bool recursive) { return components_of(game_object, mono_type, recursive); }
+    void* components_of(void* game_object, void* type, bool recursive) {
+        if (!type || !game_object) { failed = true; what = "component type object"; return NULL; }
         bool typed = false, inactive = true, reverse = false;
-        void* args[6] = {mono_type, &typed, &recursive, &inactive, &reverse, NULL};
+        void* args[6] = {type, &typed, &recursive, &inactive, &reverse, NULL};
         return call(m.components, game_object, args, "GameObject.GetComponentsInternal");
     }
     const char* class_of(void* object) {
@@ -235,6 +245,15 @@ static bool collect(Walk& w, Collected& out, bool apply) {
             field(a, w.tube_class, "_bakedGlowOnceParInitialized", 0xEB) && field(a, w.fog_class, "_bloomFog", 0x20) &&
             field(a, fog_params, "attenuation", 0x18) && field(a, fog_params, "offset", 0x1C) && field(a, fog_params, "heightFogStartY", 0x20) &&
             field(a, fog_params, "heightFogHeight", 0x24);
+        // 5c4 (optional): ILightWithId lightID/type.
+        void* lights_class = palette_class(a, c, "", "LightWithIds");
+        void* manager_class = palette_class(a, c, "", "LightWithIdManager");
+        m.unregister_with = manager_class ? a.class_get_method_from_name(manager_class, "UnregisterLight", 1) : NULL;
+        m.register_with = manager_class ? a.class_get_method_from_name(manager_class, "RegisterLight", 1) : NULL;
+        w.light_type = m.components ? w.type_of(light_class) : NULL; w.lights_type = m.components ? w.type_of(lights_class) : NULL;
+        w.lights_ok = w.light_type && w.lights_type && m.unregister_with && m.register_with && field(a, manager_class, "_lights", 0x28) &&
+            field(a, light_class, "_ID", 0x20) && field(a, light_class, "_lightManager", 0x28) && field(a, light_class, "_isRegistered", 0x30) &&
+            field(a, lights_class, "_lightManager", 0x20) && field(a, lights_class, "_lightWithIds", 0x28);
     }
     char line[kEnvMaxPath + 160];
     if (w.failed) { snprintf(line, sizeof(line), "[CHROMA ENV] method %s not found; environment unchanged", w.what); log(line); return false; }
@@ -358,7 +377,8 @@ namespace {
 static ChromaRegex g_entry_regex, g_background_regex;
 static void* component_at(void* array, uintptr_t i) { return *(void**)((char*)array + 0x20 + i * 8); }
 struct ApplyStats { unsigned entries, applied, not_found, objects, active, scale, position, rotation, skipped, background,
-                    copies, copied, lights, refused, refusal_lines, rings, boxes, parts_full, tubes, fogs, components_refused; bool mirror; };
+                    copies, copied, lights, refused, refusal_lines, rings, boxes, parts_full, tubes, fogs, components_refused,
+                    relit, renumbered, lights_refused, pending_full; bool mirror; };
 // -- 5c2 rings and boxes --
 // Compiled code of a one-argument method, its MethodInfo name checked (methodPointer 0x0, name 0x18, metadata v31).
 static bool compiled(const Api& a, void* klass, const char* name, void*& code, const void*& info) {
@@ -437,6 +457,7 @@ static void place_parts(Walk& w, void* object, uint8_t fields, ApplyStats& s) {
 }
 static void apply_components(Walk& w, void* object, const ChromaEnvEntry& e, ApplyStats& s);
 // One entry on one object; returns false when a managed call threw.
+static void apply_lights(Walk& w, void* object, const ChromaEnvEntry& e, ApplyStats& s);
 static bool apply_one(Walk& w, const ChromaEnvEntry& e, const ChromaEnvLines::Ref& ref, ApplyStats& s) {
     const Methods& m = w.m;
     if (!ref.object || !ref.transform) return true;   // a "#" note line of the dump
@@ -457,7 +478,8 @@ static bool apply_one(Walk& w, const ChromaEnvEntry& e, const ChromaEnvLines::Re
     else if (fields & kEnvRotation) { ORB_ENV_VALUE(e.rotation, true); w.call(m.set_euler, ref.transform, args, "Transform.set_eulerAngles"); ++s.rotation; }
     #undef ORB_ENV_VALUE
     if (w.offsets && !w.failed) place_parts(w, ref.object, fields, s);
-    if (e.ext && !w.failed) apply_components(w, ref.object, e, s);
+    if ((e.ext & kEnvExtMask) && !w.failed) apply_components(w, ref.object, e, s);
+    if ((e.ext & kEnvLightValues) && !w.failed) apply_lights(w, ref.object, e, s);
     return !w.failed;
 }
 // -- 5c3 components --
@@ -467,7 +489,7 @@ static bool apply_one(Walk& w, const ChromaEnvEntry& e, const ChromaEnvLines::Re
 // a value is written, and BloomFogSO is moved to it when it showed the old params.
 static void apply_components(Walk& w, void* object, const ChromaEnvEntry& e, ApplyStats& s) {
     const Api& a = w.a; const Methods& m = w.m;
-    if (!e.ext) return;
+    if (!(e.ext & kEnvExtMask)) return;
     if (!w.components_ok) { ++s.components_refused; return; }
     void* list = w.behaviours(object, true);
     if (w.failed || !list) return;
@@ -499,6 +521,76 @@ static void apply_components(Walk& w, void* object, const ChromaEnvEntry& e, App
         }
     }
 }
+// -- 5c4 ILightWithId --
+// Chroma LightWithIdCustomizer on one light (a LightWithIdMonoBehaviour, or an item of
+// LightWithIds when `item`). A registered light leaves its slot (ForceUnregister), is marked,
+// takes the new lightsID and registers again: the game's UnregisterLight/RegisterLight, then
+// List.Remove of the first copy in the old list (RegisterLight appends without looking, and
+// the deferred unregister is cancelled by the registration). An unregistered light (a copy
+// before its registration, or a switched-off one) only takes the type and the requested key.
+static void relight(Walk& w, void* light, bool item, const ChromaEnvEntry& e, ApplyStats& s) {
+    const Api& a = w.a; const Methods& m = w.m;
+    void* klass = light ? a.object_get_class(light) : NULL;
+    if (item && !(klass && field(a, klass, "_lightId", 0x10) && field(a, klass, "_isRegistered", 0x24) && field(a, klass, "_parentLightWithIds", 0x28))) {
+        ++s.lights_refused; return;
+    }
+    const size_t id_at = item ? 0x10 : 0x20;
+    const bool registered = at<uint8_t>(light, item ? 0x24 : 0x30) != 0;
+    const int32_t old_id = at<int32_t>(light, id_at);
+    const int32_t new_id = (e.ext & kEnvLightType) ? (int32_t)e.light_type + 1 : old_id;   // stock scenes: lightsID = type + 1
+    void* manager = NULL;
+    if (registered) {
+        void* parent = item ? at<void*>(light, 0x28) : NULL;
+        manager = item ? (parent ? at<void*>(parent, 0x20) : NULL) : at<void*>(light, 0x28);
+    }
+    if (!manager) {
+        if (e.ext & kEnvLightType) at<int32_t>(light, id_at) = new_id;
+        if ((e.ext & kEnvLightKey) && w.hooks) w.hooks->request(light, e.light_key);
+        ++s.renumbered; return;
+    }
+    void* groups = at<void*>(manager, 0x28);
+    if (!groups || old_id < 0 || (uintptr_t)old_id >= a.array_length(groups) || (uintptr_t)new_id >= a.array_length(groups)) { ++s.lights_refused; return; }
+    if (w.hooks) { w.hooks->release(manager, light, old_id); w.hooks->mark(light); if (e.ext & kEnvLightKey) w.hooks->request(light, e.light_key); }
+    void* args[1] = {light};
+    w.call(m.unregister_with, manager, args, "LightWithIdManager.UnregisterLight");
+    if (w.failed) return;
+    at<int32_t>(light, id_at) = new_id;
+    w.call(m.register_with, manager, args, "LightWithIdManager.RegisterLight");
+    void* list = w.failed ? NULL : *(void**)((char*)groups + 0x20 + (size_t)old_id * 8);
+    const void* remove = list ? a.class_get_method_from_name(a.object_get_class(list), "Remove", 1) : NULL;
+    if (remove) w.call(remove, list, args, "List.Remove");
+    if (!w.failed) ++s.relit;
+}
+// LightWithIds._lightWithIds: a List<LightWithId> or an array (IEnumerable in the game).
+static bool items_of(Walk& w, void* holder, void**& items, uintptr_t& count) {
+    void* value = at<void*>(holder, 0x28); items = NULL; count = 0;
+    if (!value) return true;
+    void* klass = w.a.object_get_class(value); const char* name = klass ? w.a.class_get_name(klass) : NULL;
+    if (!name) return false;
+    const size_t n = strlen(name);
+    if (n > 2 && !strcmp(name + n - 2, "[]")) { count = w.a.array_length(value); items = (void**)((char*)value + 0x20); return true; }
+    if (strcmp(name, "List`1")) return false;
+    void* array = at<void*>(value, 0x10); const int32_t size = at<int32_t>(value, 0x18);
+    if (!array || size < 0 || (uintptr_t)size > w.a.array_length(array)) return false;
+    count = (uintptr_t)size; items = (void**)((char*)array + 0x20); return true;
+}
+// Chroma's order: every LightWithIds item of the subtree, then every LightWithIdMonoBehaviour.
+static void apply_lights(Walk& w, void* object, const ChromaEnvEntry& e, ApplyStats& s) {
+    const Api& a = w.a;
+    if (!w.lights_ok) { ++s.lights_refused; return; }
+    void* holders = w.components_of(object, w.lights_type, true);
+    for (uintptr_t i = 0, n = holders ? a.array_length(holders) : 0; i < n && !w.failed; ++i) {
+        void* holder = component_at(holders, i); void** items; uintptr_t count;
+        if (!holder) continue;
+        if (!items_of(w, holder, items, count)) { ++s.lights_refused; continue; }
+        for (uintptr_t k = 0; k < count && !w.failed; ++k) if (items[k]) relight(w, items[k], true, e, s);
+    }
+    void* lights = w.failed ? NULL : w.components_of(object, w.light_type, true);
+    for (uintptr_t i = 0, n = lights ? a.array_length(lights) : 0; i < n && !w.failed; ++i) {
+        void* light = component_at(lights, i);
+        if (light) relight(w, light, false, e, s);
+    }
+}
 // -- 5b copies --
 static void refuse_copy(Walk& w, ApplyStats& s, const char* id, const char* why) {
     ++s.refused;
@@ -513,6 +605,13 @@ static void discard(Walk& w, void* clone) {
     const bool failed = w.failed; const char* what = w.what; w.failed = false;
     void* args[1] = {clone}; w.call(w.m.destroy, NULL, args, "Object.Destroy");
     w.failed = failed || w.failed; if (failed) w.what = what;
+}
+// RegisterLight() on a copy's light that is on; a switched-off one registers in OnEnable.
+static void register_copy_light(Walk& w, void* light, ApplyStats& s) {
+    const Methods& m = w.m;
+    void* owner = w.call(m.game_object, light, NULL, "Component.get_gameObject");
+    bool on = false; w.value(w.call(m.active_in_hierarchy, owner, NULL, "GameObject.get_activeInHierarchy"), on);
+    if (on && !w.failed) { w.call(m.register_light, light, NULL, "LightWithIdMonoBehaviour.RegisterLight"); if (!w.failed) ++s.lights; }
 }
 // Copies one found object `e.duplicate` times next to itself (Chroma DuplicateInitializer for
 // the lights subset), adds the copies' ids to w.lines and applies the entry to each copy.
@@ -571,20 +670,24 @@ static void duplicate_object(Walk& w, const ChromaEnvEntry& e, size_t line_index
             }
             discard(w, clone); refuse_copy(w, s, id, "light manager not written"); return;
         }
+        // Chroma DuplicateInitializer marks every light of the copy for the key table; the lights
+        // register after the last entry (Chroma: in Start), so later entries may renumber them first.
+        const size_t first_pending = w.pending_count;
         for (uintptr_t i = 0; i < n && !w.failed; ++i) {
             void* light = component_at(copies, i);
             if (!light || chroma_env_clone_kind(w.class_of(light)) != kCloneLightWithId) continue;
             void* manager = NULL; a.field_get_value(light, w.light_manager, &manager);
             if (!manager) continue;
-            void* owner = w.call(m.game_object, light, NULL, "Component.get_gameObject");
-            bool on = false; w.value(w.call(m.active_in_hierarchy, owner, NULL, "GameObject.get_activeInHierarchy"), on);
-            if (on && !w.failed) { w.call(m.register_light, light, NULL, "LightWithIdMonoBehaviour.RegisterLight"); if (!w.failed) ++s.lights; }   // else OnEnable registers it
+            if (w.hooks) w.hooks->mark(light);
+            if (!w.pending && !(w.pending = (void**)malloc(kEnvMaxPendingLights * sizeof(void*)))) { register_copy_light(w, light, s); continue; }
+            if (w.pending_count < kEnvMaxPendingLights) w.pending[w.pending_count++] = light;
+            else { ++s.pending_full; register_copy_light(w, light, s); }
         }
         // Id: parent id + ".[last child]<name>(Clone)"; the copy and its children join the list.
         void* clone_transform = w.call(m.transform, clone, NULL, "GameObject.get_transform");
         int32_t children = 0; w.value(w.call(m.child_count, parent, NULL, "Transform.get_childCount"), children);
         char name[160]; w.text(w.call(m.name, clone, NULL, "Object.get_name"), name, sizeof(name));
-        if (w.failed || !clone_transform) { discard(w, clone); return; }
+        if (w.failed || !clone_transform) { w.pending_count = first_pending; discard(w, clone); return; }   // a destroyed copy registers nothing
         memcpy(path, parent_id, parent_length); path[parent_length] = 0;
         const size_t length = chroma_env_push(path, kEnvMaxPath, parent_length, children - 1, name);
         if (length) w.walk(clone_transform, path, length, 0);
@@ -602,6 +705,7 @@ bool chroma_env_apply(const ChromaEnvHost& host, const ChromaChart& chart, bool 
     Walk w(*host.api, *host.classes, host.log); Collected got;
     if (!collect(w, got, true)) return false;
     ApplyStats s; memset(&s, 0, sizeof(s)); s.mirror = left_handed;
+    w.hooks = host.lights;
     w.offsets = arm_offsets(w, host.offsets) ? host.offsets : NULL;
     if (host.offsets && !w.offsets) host.log("[CHROMA ENV] ring/box classes or Transform setters differ; ring and box parts stay where the game puts them");
     char line[kEnvMaxPath + 160];
@@ -652,16 +756,20 @@ bool chroma_env_apply(const ChromaEnvHost& host, const ChromaChart& chart, bool 
         s.objects += hits;
         if (hits) ++s.applied; else ++s.not_found;
     }
+    // Copy lights register after every entry (Chroma: in their Start); if a call threw,
+    // their own Start still registers them (the manager is written).
+    for (size_t i = 0; i < w.pending_count && !w.failed; ++i) register_copy_light(w, w.pending[i], s);
     if (w.failed) {
         snprintf(line, sizeof(line), "[CHROMA ENV] %s threw after %u entries; the rest of the environment unchanged", w.what, s.entries);
         host.log(line); return false;
     }
     snprintf(line, sizeof(line), "[CHROMA ENV] %s: %u of %u entries applied to %u objects (active %u, scale %u, position %u, rotation %u%s); "
              "found nothing %u; ring/box parts skipped %u; rings placed %u, boxes placed %u (table full %u); GradientBackground off %u; "
-             "duplicated %u copies of %u objects (lights registered %u), duplicate refused %u; TubeBloom %u, BloomFog %u, components refused %u",
+             "duplicated %u copies of %u objects (lights registered %u, at once %u), duplicate refused %u; TubeBloom %u, BloomFog %u, components refused %u; "
+             "lights renumbered %u (registered again %u), light changes refused %u",
              got.scenes, s.applied, chart.env_count, s.objects, s.active, s.scale, s.position, s.rotation, s.mirror ? ", left-handed mirror" : "",
-             s.not_found, s.skipped, s.rings, s.boxes, s.parts_full, s.background, s.copies, s.copied, s.lights, s.refused, s.tubes, s.fogs,
-             s.components_refused);
+             s.not_found, s.skipped, s.rings, s.boxes, s.parts_full, s.background, s.copies, s.copied, s.lights, s.pending_full, s.refused, s.tubes, s.fogs,
+             s.components_refused, s.relit + s.renumbered, s.relit, s.lights_refused);
     host.log(line);
     return true;
 }

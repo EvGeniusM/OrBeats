@@ -1,3 +1,18 @@
+## 0.5403-orb.13 — Chroma level 8: ILightWithId and light keys, unreleased
+
+- With a plugin declaring `ORB_CHROMA_V8` (0.8094), V3 environment entries may
+  carry `components.ILightWithId` with `lightID` (0–65535) and `type` (0–4);
+  other values or keys stay unsupported. A V2 entry's `_lightID` becomes
+  `ILightWithId.lightID` of the found objects, with or without `_duplicate`
+  (Chroma); on a V3 entry it is ignored, as by Chroma.
+- When a chart copies objects or renumbers lights and has `lightID` events,
+  the events keep Chroma's keys instead of table indices, and the chart
+  carries the scene's stock table (types 0–4; a lightsID the table lacks is
+  marked absent) for the plugin's live table.
+- Such sidecars are `BSDACHR6`: component bits 64/128 (u16 key, u8 type after
+  the floats) and, after the environment block, a key flag and the table.
+  Older plugins never get it (level gate 8).
+
 ## 0.5403-orb.12 — Chroma level 7: TubeBloom and BloomFog components, unreleased
 
 - With a plugin declaring `ORB_CHROMA_V7` (0.8094), V3 environment entries may

@@ -2,8 +2,8 @@
 
 - The in-game toast preview shows the bundled plugin version 0.8094
   (Chroma environment mirrored for left-handed players).
-- Chroma level 7 (`ORB_CHROMA_V7`) is recognised in the plugin binary and the
-  capability file (`library_manager.CHROMA_LEVELS = 7`).
+- Chroma levels 7 (`ORB_CHROMA_V7`) and 8 (`ORB_CHROMA_V8`) are recognised in
+  the plugin binary and the capability file (`library_manager.CHROMA_LEVELS = 8`).
 
 ## 0.7.40-orb.12 — the fork installs no upstream build, unreleased
 

@@ -247,7 +247,18 @@ struct ChromaEnvHost {
     // Stage 5c2: set when the LateUpdateRing and Refresh hooks are in; rings and boxes
     // then take the map's position/rotation/scale. NULL: those parts are skipped (5a).
     ChromaEnvOffsets* offsets;
+    // Stage 5c4: the plugin's live light-key table (Chroma LightWithIdRegisterer /
+    // LightIDTableManager). NULL: lights still change type, no keys are kept.
+    const struct ChromaEnvLightHooks* lights;
 };
+struct ChromaEnvLightHooks {
+    void (*mark)(void* light);                                   // MarkForTableRegister: its next registration adds a key
+    void (*request)(void* light, int32_t key);                   // SetRequestedId (used only by a marked light)
+    void (*release)(void* manager, void* light, int32_t lights_id);   // ForceUnregister: its slot dies, its key goes
+};
+// Stage 5c4: copy lights registered at the end of the apply (Chroma: in Start, after
+// every entry); more than this register at once, in entry order.
+static const size_t kEnvMaxPendingLights = 4096;
 // Walks the loaded environment scenes and writes `<folder><scene>.txt`.
 // Returns the number of objects written (0 on any failure; reason in the log).
 size_t chroma_env_dump(const ChromaEnvHost& host, const char* folder);

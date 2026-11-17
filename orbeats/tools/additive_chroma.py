@@ -13,7 +13,10 @@ at every level but written (as the light's index, through Chroma's table of the
 map's environment) only for ORB_CHROMA_V6 (`level=6`, stage 3b, light types
 0-4). `components.TubeBloomPrePassLight`/`BloomFogEnvironment` and a `track`
 that no custom event can animate need ORB_CHROMA_V7 (`level=7`, stage 5c3,
-"BSDACHR5"). Anything else a mapper
+"BSDACHR5"). `components.ILightWithId` lightID/type (types 0-4) and the V2 entry
+`_lightID` need ORB_CHROMA_V8 (`level=8`, stage 5c4, "BSDACHR6"): a chart whose
+lights an entry copies or renumbers then carries Chroma's light keys and the
+stock table, and the plugin resolves them at event time. Anything else a mapper
 stored in customData stays unsupported and is reported, never silently dropped.
 Binary layout: docs/plans/2026-11-12-chroma-stage3-native-colors-spec.md, section 4;
 the production reader is include/additive_chroma.h. All numbers little-endian.
@@ -37,6 +40,7 @@ MAGIC_V2 = b"BSDACHR2"
 MAGIC_V3 = b"BSDACHR3"
 MAGIC_V4 = b"BSDACHR4"
 MAGIC_V5 = b"BSDACHR5"
+MAGIC_V6 = b"BSDACHR6"
 # 16 MiB: 34aa3 KDA is 9.7 MiB (four identical 40k-event light shows).
 MAX_BYTES = 16 << 20
 LIMIT = 200_000
@@ -119,6 +123,12 @@ ENV_EXT_BITS = {("TubeBloomPrePassLight", "colorAlphaMultiplier"): 1, ("TubeBloo
                 ("BloomFogEnvironment", "attenuation"): 4, ("BloomFogEnvironment", "offset"): 8,
                 ("BloomFogEnvironment", "startY"): 16, ("BloomFogEnvironment", "height"): 32}
 ENV_EXT_ORDER = tuple(sorted(ENV_EXT_BITS, key=ENV_EXT_BITS.get))
+# Level 8 (stage 5c4): Chroma LightWithIdCustomizer. lightID is the requested table key
+# (u16 after the floats), type the light event type 0-4 (u8, lightsID = type + 1).
+LIGHT_COMPONENT = "ILightWithId"
+ENV_LIGHT_ID, ENV_LIGHT_TYPE = 64, 128
+MAX_LIGHT_KEY = 0xFFFF
+TABLE_ABSENT = 0xFFFF  # a lightsID the environment's Chroma table lacks (RegisterIndex does nothing)
 # Level 7 also accepts `track` on an entry or a component: it only puts objects on an
 # animation track; custom events (the only thing that animates one) are refused on
 # their own ("chart.customEvents"), so with a supported chart it changes nothing.
@@ -232,7 +242,10 @@ def _environment_keys(value, legacy, level=4):
     for entry in value if isinstance(value, list) else []:
         if not isinstance(entry, dict):
             continue
-        found.update("environment." + k for k in entry if k not in allowed)
+        # Level 8: Chroma reads `_lightID` on every entry, but only a V2 chart turns it
+        # into ILightWithId.lightID; on V3 it is ignored (an int is required either way).
+        light = level >= 8 and "_lightID" in entry and _light_key_ok(entry["_lightID"])
+        found.update("environment." + k for k in entry if k not in allowed and not (k == "_lightID" and light))
         components = entry.get("components")
         if not legacy and components is not None:
             if not isinstance(components, dict):
@@ -243,9 +256,17 @@ def _environment_keys(value, legacy, level=4):
                          and all(v is None for v in body.values()))
                 values = (level >= 7 and name in COMPONENT_FIELDS and isinstance(body, dict)
                           and set(body) <= set(COMPONENT_FIELDS[name]) | {"track"})
-                if not no_op and not values:
+                lights = (level >= 8 and name == LIGHT_COMPONENT and isinstance(body, dict)
+                          and set(body) <= {"lightID", "type", "track"}
+                          and (body.get("lightID") is None or _light_key_ok(body["lightID"]))
+                          and (body.get("type") is None or (type(body["type"]) is int and body["type"] in LIGHT_TYPES)))
+                if not no_op and not values and not lights:
                     found.add("environment.components." + str(name))
     return found
+
+
+def _light_key_ok(value):
+    return type(value) is int and 0 <= value <= MAX_LIGHT_KEY
 
 
 def _env_vector(value, what, scale=1.0):
@@ -304,11 +325,29 @@ def environment(chart, level=4):
                 if not abs(number) <= MAX_ENV_VALUE:
                     raise ValueError("Chroma " + name + "." + key + " out of range")
                 values[name + "." + key] = number
+            if name == LIGHT_COMPONENT and level >= 8 and isinstance(body, dict):
+                values.update(_light_values(body.get("lightID"), body.get("type")))
+        if legacy and level >= 8 and entry.get("_lightID") is not None:
+            # Chroma V2: `_lightID` becomes ILightWithId.lightID of the found objects (copies or not).
+            values.update(_light_values(entry["_lightID"], None))
         if values:
             record["components"] = values
         if len(record) == 2:
             continue  # nothing to change (e.g. only a no-op component)
         out.append(record)
+    return out
+
+
+def _light_values(key, kind):
+    out = {}
+    if key is not None:
+        if not _light_key_ok(key):
+            raise ValueError("invalid Chroma ILightWithId.lightID")
+        out[LIGHT_COMPONENT + ".lightID"] = key
+    if kind is not None:
+        if type(kind) is not int or kind not in LIGHT_TYPES:
+            raise ValueError("invalid Chroma ILightWithId.type")
+        out[LIGHT_COMPONENT + ".type"] = kind
     return out
 
 
@@ -441,7 +480,7 @@ def fades_agree(rows):
     return True
 
 
-def _events(chart, legacy, seconds, level=1, scene=None):
+def _events(chart, legacy, seconds, level=1, scene=None, keys=False):
     if legacy:
         rows = [
             (e.get("_time", 0), e.get("_type"), e.get("_value", 0), _custom(e, True), "_color", "_lightID")
@@ -476,7 +515,7 @@ def _events(chart, legacy, seconds, level=1, scene=None):
         counters[kind] = counters.get(kind, 0) + 1
         lights = []
         if kind in light_types and i in ids_of:
-            mapping = table.get(kind + 1, {})
+            mapping = {} if keys else table.get(kind + 1, {})  # keys: the plugin resolves them at event time
             for light in ids_of[i]:
                 index = mapping.get(light, light)  # Chroma: no table entry -> the id itself
                 if index not in lights:
@@ -546,11 +585,21 @@ def extract(chart, seconds, level=1, scene=None):
             walls.append(dict(time=start, x=x, y=y, w=w, h=h, duration=end - start, rgba=color(custom[key])))
     notes.sort(key=lambda v: v["time"])
     walls.sort(key=lambda v: v["time"])
-    out = {"events": _events(chart, legacy, seconds, level, scene), "notes": notes, "walls": walls}
-    if level >= 4:
-        entries = environment(chart, level)
-        if entries:
-            out["environment"] = entries  # the importer wraps it with the environment name
+    entries = environment(chart, level) if level >= 4 else []
+    # Level 8: copies register new keys and ILightWithId renumbers lights, so the plugin
+    # keeps Chroma's live table (stock table of the scene + registrations) and the
+    # events carry the keys themselves.
+    keys = level >= 8 and scene is not None and any(
+        "duplicate" in e or any(k.startswith(LIGHT_COMPONENT + ".") for k in e.get("components", {})) for e in entries)
+    out = {"events": _events(chart, legacy, seconds, level, scene, keys), "notes": notes, "walls": walls}
+    if keys and any(e["lights"] for e in out["events"]):
+        table = light_table(scene)
+        out["light_table"] = [
+            None if table and kind + 1 not in table else [[k, v] for k, v in table.get(kind + 1, {}).items()]
+            for kind in sorted(LIGHT_TYPES)
+        ]
+    if entries:
+        out["environment"] = entries  # the importer wraps it with the environment name
     return out
 
 
@@ -629,7 +678,7 @@ def _event_v2(e):
 
 
 def _environment_block(block, version=3):
-    """BSDACHR3/4 environment block: scene name, then entries in file order."""
+    """BSDACHR3-6 environment block: scene name, then entries in file order."""
     if not block:
         return struct.pack("<BI", 0, 0)
     name, entries = block.get("name"), block.get("entries")
@@ -672,13 +721,27 @@ def _environment_block(block, version=3):
         if components:
             if version < 5 or not isinstance(components, dict):
                 raise ValueError("Chroma environment components need a BSDACHR5 sidecar")
-            unknown = set(components) - {n + "." + k for n, k in ENV_EXT_ORDER}
+            light_keys = {LIGHT_COMPONENT + ".lightID", LIGHT_COMPONENT + ".type"}
+            unknown = set(components) - {n + "." + k for n, k in ENV_EXT_ORDER} - light_keys
             if unknown:
                 raise ValueError("invalid Chroma environment component " + sorted(unknown)[0])
+            if version < 6 and set(components) & light_keys:
+                raise ValueError("Chroma ILightWithId needs a BSDACHR6 sidecar")
             for name, key in ENV_EXT_ORDER:
                 if name + "." + key in components:
                     ext |= ENV_EXT_BITS[(name, key)]
                     ext_values += _real(components[name + "." + key], -MAX_ENV_VALUE, MAX_ENV_VALUE, "Chroma " + name + "." + key)
+            light, kind = components.get(LIGHT_COMPONENT + ".lightID"), components.get(LIGHT_COMPONENT + ".type")
+            if light is not None:
+                if not _light_key_ok(light):
+                    raise ValueError("invalid Chroma ILightWithId.lightID")
+                ext |= ENV_LIGHT_ID
+                ext_values += struct.pack("<H", light)
+            if kind is not None:
+                if type(kind) is not int or kind not in LIGHT_TYPES:
+                    raise ValueError("invalid Chroma ILightWithId.type")
+                ext |= ENV_LIGHT_TYPE
+                ext_values += struct.pack("<B", kind)
         if not (fields or ext) or set(e) - {"method", "id", "active", "duplicate", "components", *ENV_FIELDS}:
             raise ValueError("invalid Chroma environment entry")
         raw = ident.encode("ascii")
@@ -737,6 +800,35 @@ def _chart(item, version=1):
         out += _environment_block(item.get("environment"), version)
     elif item.get("environment"):
         raise ValueError("Chroma environment needs a BSDACHR3 sidecar")
+    if version >= 6:
+        out += _light_table_block(item.get("light_table"))
+    elif item.get("light_table") is not None:
+        raise ValueError("Chroma light keys need a BSDACHR6 sidecar")
+    return bytes(out)
+
+
+def _light_table_block(table):
+    """BSDACHR6: u8 keys; with keys, per light type 0-4 u16 n (TABLE_ABSENT: no such
+    lightsID in the table) and n x (u16 key, u16 index) in Chroma's insertion order."""
+    if table is None:
+        return struct.pack("<B", 0)
+    if not isinstance(table, list) or len(table) != len(LIGHT_TYPES):
+        raise ValueError("invalid Chroma light table")
+    out = bytearray(struct.pack("<B", 1))
+    for pairs in table:
+        if pairs is None:
+            out += struct.pack("<H", TABLE_ABSENT)
+            continue
+        if not isinstance(pairs, list) or len(pairs) > MAX_LIGHTS:
+            raise ValueError("invalid Chroma light table")
+        seen = set()
+        out += struct.pack("<H", len(pairs))
+        for pair in pairs:
+            if (not isinstance(pair, (list, tuple)) or len(pair) != 2 or any(type(v) is not int or not 0 <= v <= 0xFFFF for v in pair)
+                    or pair[0] in seen):
+                raise ValueError("invalid Chroma light table entry")
+            seen.add(pair[0])
+            out += struct.pack("<HH", *pair)
     return bytes(out)
 
 
@@ -750,7 +842,10 @@ def encode(level_id, charts):
     entries = [e for b in blocks if isinstance(b, dict) for e in b.get("entries") or [] if isinstance(e, dict)]
     copies = any("duplicate" in e for e in entries)
     components = any(e.get("components") for e in entries)
-    version = 5 if components else 4 if copies else 3 if any(blocks) else 2 if _v2_needed(charts) else 1
+    lights = any(c.get("light_table") is not None for c in charts) or any(
+        k.startswith(LIGHT_COMPONENT + ".") for e in entries for k in (e.get("components") or {}))
+    version = (6 if lights else 5 if components else 4 if copies else 3 if any(blocks)
+               else 2 if _v2_needed(charts) else 1)
     seen, body = set(), bytearray()
     ident = level_id.encode("ascii")
     body += struct.pack("<I", len(ident)) + ident + struct.pack("<I", len(charts))
@@ -762,7 +857,7 @@ def encode(level_id, charts):
             raise ValueError("duplicate Chroma chart")
         seen.add((mode, difficulty))
         body += bytes([mode, difficulty]) + _chart(item, version)
-    magic = {1: MAGIC, 2: MAGIC_V2, 3: MAGIC_V3, 4: MAGIC_V4, 5: MAGIC_V5}[version]
+    magic = {1: MAGIC, 2: MAGIC_V2, 3: MAGIC_V3, 4: MAGIC_V4, 5: MAGIC_V5, 6: MAGIC_V6}[version]
     data = magic + struct.pack("<IQ", len(body), checksum(body)) + bytes(body)
     if len(data) > MAX_BYTES:
         raise ValueError("Chroma sidecar exceeds 16 MiB")

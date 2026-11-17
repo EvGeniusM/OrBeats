@@ -113,7 +113,13 @@ static LightGroup g_groups[kLightGroups]; static int g_group_count = 0;
 static bool g_group_logged[kLightGroups], g_group_off[kLightGroups];
 static uintptr_t* g_light_keys = NULL; static LightState* g_light_states = NULL;   // kLightGroups * kLightGroupMax, mapped once
 static void* g_level_clock = NULL; static bool g_clock_pending = false;   // this level's AudioTimeSyncController
-struct LightStats { unsigned events, selected, outside, global, mismatch, refused; };
+// Stage 5c4: Chroma's live key table and the lights marked for it (copies, renumbered lights).
+static bool g_keys_level = false;   // this level's events name keys (sidecar v6 with keys)
+static LightTable g_table;
+struct LightMark { void* light; bool requested; int32_t key; };
+static const int kLightMarks = 1024;
+static LightMark g_marks[kLightMarks]; static int g_mark_count = 0;
+struct LightStats { unsigned events, selected, outside, global, mismatch, refused, keys, marks_full; };
 static LightStats g_lstats;
 static void* g_claimed_event = NULL; static ChromaEvent* g_claimed_record = NULL;   // last light event and its record
 
@@ -218,6 +224,10 @@ static void report_lights() {
     for (int i = 0; i < g_group_count && n > 0 && (size_t)n < sizeof(line); ++i)
         n += snprintf(line + n, sizeof(line) - (size_t)n, " %d:%u", (int)g_groups[i].id, (unsigned)g_groups[i].count);
     say(line);
+    if (!g_keys_level) return;
+    snprintf(line, sizeof(line), "[CHROMA] level %s light keys: registered %u, marks unused %d, marks full %u, table full %u, lightsID not in the table %u",
+             g_level, l.keys, g_mark_count, l.marks_full, g_table.full, g_table.missing);
+    say(line);
 }
 static void report_effects() {
     report_lights();
@@ -240,6 +250,7 @@ static void start_level(void* setup) {
     if (g_env_hooked) g_env_frames = 0;   // every level: the dump runs on stock ones too
     report_effects(); memset(&g_stats, 0, sizeof(g_stats)); g_level[0] = 0;
     memset(&g_lstats, 0, sizeof(g_lstats)); g_group_count = 0; g_lights_level = false; g_level_clock = NULL; g_clock_pending = true;
+    g_keys_level = false; g_mark_count = 0;
     g_claimed_event = NULL; g_claimed_record = NULL;
     g_session.end(chroma_release); g_diag_events = 0; g_diag_lights = 0; reset_effect_state(); g_left_handed = false;
     g_offsets.ring_count = g_offsets.box_count = 0; g_offsets.full = 0;   // the previous level's objects are gone
@@ -289,9 +300,11 @@ static void start_level(void* setup) {
         }
     }
     g_lights_level = g_lights && chart.light_id_count && g_light_keys;
-    snprintf(line, sizeof(line), "[CHROMA] id=%s mode=%s difficulty=%d events=%u notes=%u walls=%u light ids=%u%s%s", id, kModes[mode], key.difficulty,
+    g_keys_level = g_lights_level && chart.light_keys;
+    if (g_keys_level) light_table_load(g_table, chart.table_count, chart.table);
+    snprintf(line, sizeof(line), "[CHROMA] id=%s mode=%s difficulty=%d events=%u notes=%u walls=%u light ids=%u%s%s%s", id, kModes[mode], key.difficulty,
              chart.event_count, chart.note_count, chart.wall_count, chart.light_id_count, g_lights_level ? " (per light)" : "",
-             g_left_handed ? " left-handed" : "");
+             g_keys_level ? " (keys, live table)" : "", g_left_handed ? " left-handed" : "");
     say(line);
 }
 static void load_hook(void* self, const void* method) {
@@ -682,7 +695,36 @@ static void lights_register_hook(void* self, void* light, const void* method) {
     if (id < 1 || id > 5) return;   // lightsID of the light types 0-4
     const int i = group_index(self, id) >= 0 ? group_index(self, id) : group_for(self, id);
     if (i >= 0 && !light_record(g_groups[i], (uintptr_t)light)) ++g_lstats.refused;
+    // Chroma LightWithIdRegisterer: a marked light's registration adds its key (index = its slot).
+    if (!g_keys_level || i < 0) return;
+    for (int k = 0; k < g_mark_count; ++k) {
+        if (g_marks[k].light != light) continue;
+        const int index = light_find(g_groups[i], (uintptr_t)light);
+        if (index >= 0 && light_table_register(g_table, id - 1, (uint16_t)index, g_marks[k].requested, g_marks[k].key) >= 0) ++g_lstats.keys;
+        g_marks[k] = g_marks[--g_mark_count];
+        return;
+    }
 }
+// The environment's side of the table (ChromaEnvLightHooks); this level's keys only.
+static int mark_index(void* light) { for (int k = 0; k < g_mark_count; ++k) if (g_marks[k].light == light) return k; return -1; }
+static void env_light_mark(void* light) {
+    if (!g_keys_level || !light || mark_index(light) >= 0) return;
+    if (g_mark_count == kLightMarks) { ++g_lstats.marks_full; return; }
+    g_marks[g_mark_count].light = light; g_marks[g_mark_count].requested = false; g_marks[g_mark_count].key = 0; ++g_mark_count;
+}
+static void env_light_request(void* light, int32_t key) {
+    const int k = g_keys_level ? mark_index(light) : -1;
+    if (k >= 0) { g_marks[k].requested = true; g_marks[k].key = key; }
+}
+static void env_light_release(void* manager, void* light, int32_t id) {
+    if (!g_keys_level || id < 1 || id > 5) return;
+    const int i = group_for(manager, id);
+    const int index = i >= 0 ? light_find(g_groups[i], (uintptr_t)light) : -1;
+    if (index < 0) return;
+    light_table_unregister(g_table, id - 1, (uint16_t)index);
+    light_kill(g_groups[i], index); light_recount(g_groups[i]);
+}
+static const ChromaEnvLightHooks g_light_hooks = {env_light_mark, env_light_request, env_light_release};
 // What the game does, except that lights keeping their own colour are skipped.
 static void set_color_hook(void* self, int32_t id, Color color, const void* method) {
     typedef void (*Fn)(void*, int32_t, Color, const void*);
@@ -742,7 +784,16 @@ static void lights_before(void* self, void* event, const ChromaEvent* rec) {
         }
     }
     ++g_lstats.events; g_lstats.selected += rec->lights;
-    g_lstats.outside += light_select(g, g_session.chart.light_ids + rec->lights_at, rec->lights, look);
+    const uint16_t* ids = g_session.chart.light_ids + rec->lights_at;
+    if (g_keys_level) {   // Chroma at event time: GetActiveTableValue(lightsID, key) ?? key
+        static uint16_t resolved[kChromaMaxLights];
+        for (uint16_t k = 0; k < rec->lights; ++k) {
+            const int32_t index = light_table_resolve(g_table, id - 1, ids[k]);
+            resolved[k] = index >= 0 && index < 0xFFFF ? (uint16_t)index : (uint16_t)0xFFFF;   // 0xFFFF: outside every group
+        }
+        ids = resolved;
+    }
+    g_lstats.outside += light_select(g, ids, rec->lights, look);
 }
 // Every frame of this level: own lights with a running fade get the game's tween colour.
 static void lights_tick(float now) {
@@ -903,7 +954,7 @@ bool chroma_install(const ChromaHost& host) {
     int env_flag = sceKernelOpen(kEnvDumpFlag, O_RDONLY, 0);
     g_env_dump = env_flag >= 0; if (env_flag >= 0) sceKernelClose(env_flag);
     if (!g_diagnostic) {
-        g_env_host.api = host.api; g_env_host.classes = host.classes; g_env_host.log = host.log;
+        g_env_host.api = host.api; g_env_host.classes = host.classes; g_env_host.log = host.log; g_env_host.lights = &g_light_hooks;
         if (!host.classes || !code_matches(host.base, kTimeUpdate)) say("[CHROMA ENV] time-sync fingerprint differs or no class lookup; environment unchanged");
         else {
             Detour_Construct(&g_env_detour, DetourMode_x64);

@@ -1,4 +1,4 @@
-## 0.8094 — Chroma environment: left-handed mirror, rings and boxes, TubeBloom and fog (not verified on PS4)
+## 0.8094 — Chroma environment: left-handed mirror, rings and boxes, TubeBloom and fog, light keys (not verified on PS4)
 
 - Stage 5c1. In left-handed mode Chroma mirrors every environment transform of
   a map; 0.8088–0.8093 applied them unmirrored. Now, when the level's
@@ -34,6 +34,24 @@
   environment apply; any class, field or method that differs refuses the
   components (`components refused` in the summary) and nothing else.
 - Log: `TubeBloom <n>, BloomFog <n>, components refused <n>` in the summary.
+- Stage 5c4, declares `ORB_CHROMA_V8` and reads `BSDACHR6`. Environment entries
+  may set `ILightWithId` `lightID` (requested table key) and `type` (light
+  types 0–4, lightsID type + 1) on every light of the found object's subtree,
+  `LightWithIds` items first, like Chroma's `LightWithIdCustomizer`: a
+  registered light leaves its slot, goes through the manager's
+  `UnregisterLight`, takes the new id and `RegisterLight`s again, and its first
+  copy in the old list is removed (`List.Remove`; the game's `RegisterLight`
+  appends without looking). An unregistered light only takes the id.
+- A chart whose sidecar has keys keeps Chroma's live table: the stock table of
+  the scene, plus a key for every marked light when it registers (requested
+  key +1 while taken, else max + 1); a renumbered light's old key goes. Light
+  events then resolve keys at event time (`table value ?? key`).
+- Lights of environment copies are marked and register after the last entry
+  (Chroma: in `Start`), so a later entry may renumber them first.
+- Log: `(keys, live table)` in the `[CHROMA] id=…` line; `light keys:
+  registered, marks unused, marks full, table full, lightsID not in the table`
+  after the level; `lights renumbered (registered again), light changes
+  refused` and `lights registered (…, at once)` in the `[CHROMA ENV]` summary.
 
 ## 0.8093 — Chroma lightID: colours of single lights (not verified on PS4)
 

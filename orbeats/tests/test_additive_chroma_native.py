@@ -40,7 +40,10 @@ def test_sidecar_decoder_accepts_reference_and_refuses_damage(tmp_path):
     path_v3.write_bytes(module.reference_sidecar_v3())
     path_v4.write_bytes(module.reference_sidecar_v4())
     path_v5.write_bytes(module.reference_sidecar_v5())
-    assert b"decoder ok" in subprocess.run([str(binary), str(path), str(path_v2), str(path_v3), str(path_v4), str(path_v5)], check=True, capture_output=True).stdout
+    path_v6 = tmp_path / "reference-chroma-v6.bin"
+    path_v6.write_bytes(module.reference_sidecar_v6())
+    paths = [path, path_v2, path_v3, path_v4, path_v5, path_v6]
+    assert b"decoder ok" in subprocess.run([str(binary), *map(str, paths)], check=True, capture_output=True).stdout
 
 
 def test_light_context_order_and_time_keyed_event_lookup(tmp_path):

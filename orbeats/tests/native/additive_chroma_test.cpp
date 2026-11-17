@@ -147,7 +147,7 @@ static void refuses() {
     // A flipped byte inside a record with a recomputed digest must not crash.
     for (size_t i = kFirstEvent; i < payload.size(); ++i) { p = payload; p[i] ^= 0x80; ChromaChart c; ChromaDecode r = decode(seal(p), c); if (r == ChromaLoaded) chroma_free(c, released); assert(live == 0); }
     // Every allocation failure releases what was already taken.
-    for (int k = 0; k < 7; ++k) { calls = 0; fail_at = k; assert(decode(file, chart) == ChromaInvalid && zeroed(chart) && live == 0); }
+    for (int k = 0; k < 8; ++k) { calls = 0; fail_at = k; assert(decode(file, chart) == ChromaInvalid && zeroed(chart) && live == 0); }
     fail_at = -1;
     std::vector<unsigned char> huge(kChromaMaxBytes + 1, 0); memcpy(huge.data(), "BSDACHR1", 8);
     assert(chroma_decode(huge.data(), huge.size(), kId, 0, 3, chart, counted, released) == ChromaInvalid);
@@ -236,7 +236,7 @@ static void v2() {
     for (size_t n = 0; n < file.size(); ++n) { ChromaChart t; assert(chroma_decode(file.data(), n, kId, 0, 3, t, counted, released) == ChromaInvalid && zeroed(t)); }
     Bytes payload = chart2(ok);
     for (size_t i = kFirstEvent; i < payload.size(); ++i) { Bytes q = payload; q[i] ^= 0x80; ChromaChart t; if (decode(seal(q, '2'), t) == ChromaLoaded) chroma_free(t, released); assert(live == 0); }
-    for (int k = 0; k < 7; ++k) { calls = 0; fail_at = k; ChromaChart t; assert(decode(file, t) == ChromaInvalid && zeroed(t) && live == 0); }
+    for (int k = 0; k < 8; ++k) { calls = 0; fail_at = k; ChromaChart t; assert(decode(file, t) == ChromaInvalid && zeroed(t) && live == 0); }
     fail_at = -1;
     Bytes v3 = file; v3[7] = '3'; assert(decode(v3, c) == ChromaInvalid);
 }
@@ -326,7 +326,7 @@ static void v3() {
     assert(decode(seal(env_chart("KDAEnvironment", 4, three), '3'), z) == ChromaInvalid);   // count beyond the data
     assert(decode(seal(env_chart("KDA\x01", 3, three), '3'), z) == ChromaInvalid);
     Bytes tail = env_chart("KDAEnvironment", 3, three); u8(tail, 0); assert(decode(seal(tail, '3'), z) == ChromaInvalid);
-    for (int k = 0; k < 7; ++k) { calls = 0; fail_at = k; assert(decode(file, z) == ChromaInvalid && zeroed(z) && live == 0); }
+    for (int k = 0; k < 8; ++k) { calls = 0; fail_at = k; assert(decode(file, z) == ChromaInvalid && zeroed(z) && live == 0); }
     fail_at = -1;
 }
 // The level-4 reference written by tests/chroma_reference.py::reference_sidecar_v3.
@@ -366,7 +366,7 @@ static void v4() {
     Bytes cut = env_chart("E", 1, many_copies); cut.pop_back(); assert(decode(seal(cut, '4'), z) == ChromaInvalid);   // count missing
     Bytes five = file; five[7] = '5'; assert(decode(five, z) == ChromaInvalid);   // v5 needs the component byte
     Bytes six = file; six[7] = '6'; assert(decode(six, z) == ChromaInvalid);
-    for (int k = 0; k < 7; ++k) { calls = 0; fail_at = k; assert(decode(file, z) == ChromaInvalid && zeroed(z) && live == 0); }
+    for (int k = 0; k < 8; ++k) { calls = 0; fail_at = k; assert(decode(file, z) == ChromaInvalid && zeroed(z) && live == 0); }
     fail_at = -1;
 }
 // BSDACHR5 (stage 5c3): a component byte after fields (and copies); its floats after the vectors.
@@ -395,8 +395,52 @@ static void v5() {
     assert(decode(seal(env_chart("E", 1, big_fog), '5'), z) == ChromaInvalid && zeroed(z));
     assert(decode(seal(env_chart("FitBeatEnvironment", 3, components), '4'), z) == ChromaInvalid);   // a v4 reader sees other bytes
     Bytes cut = env_chart("FitBeatEnvironment", 3, components); cut.pop_back(); assert(decode(seal(cut, '5'), z) == ChromaInvalid);
-    for (int k = 0; k < 7; ++k) { calls = 0; fail_at = k; assert(decode(file, z) == ChromaInvalid && zeroed(z) && live == 0); }
+    for (int k = 0; k < 8; ++k) { calls = 0; fail_at = k; assert(decode(file, z) == ChromaInvalid && zeroed(z) && live == 0); }
     fail_at = -1;
+}
+// BSDACHR6 (stage 5c4): ILightWithId key/type after the floats; a table block after the environment.
+static void lights(Bytes& p) {
+    u8(p, kEnvExact); u16(p, 1); p.push_back('t'); u8(p, kEnvScale); u8(p, kEnvTubeAlpha | kEnvLightKey | kEnvLightType);
+    real(p, 2); real(p, 2); real(p, 2); real(p, 0.5f); u16(p, 300); u8(p, 4);
+    u8(p, kEnvExact); u16(p, 1); p.push_back('d'); u8(p, kEnvDuplicate); u8(p, 2); u8(p, kEnvLightKey); u16(p, 7);
+}
+static void keyed(Bytes& p) { u8(p, 1); u16(p, 2); u16(p, 1); u16(p, 7); u16(p, 2); u16(p, 9); u16(p, 0xFFFF); u16(p, 0); u16(p, 1); u16(p, 5); u16(p, 0); u16(p, 0); }
+static Bytes six_chart(void (*table)(Bytes&)) { Bytes p = env_chart("BigMirrorEnvironment", 2, lights); if (table) table(p); else u8(p, 0); return p; }
+static void twice(Bytes& p) { u8(p, 1); u16(p, 2); u16(p, 4); u16(p, 0); u16(p, 4); u16(p, 1); for (int k = 0; k < 4; ++k) u16(p, 0); }
+static void two_flag(Bytes& p) { u8(p, 2); }
+static void big_type(Bytes& p) { u8(p, kEnvExact); u16(p, 1); p.push_back('x'); u8(p, 0); u8(p, kEnvLightType); u8(p, 5); }
+static void v6() {
+    ChromaChart c; Bytes file = seal(six_chart(keyed), '6');
+    assert(decode(file, c) == ChromaLoaded && c.env_count == 2 && c.light_keys == 1 && c.table_pairs == 3);
+    const ChromaEnvEntry& t = c.env[0];
+    assert(t.ext == (kEnvTubeAlpha | kEnvLightKey | kEnvLightType) && t.tube[0] == 0.5f && t.light_key == 300 && t.light_type == 4 && t.scale[1] == 2);
+    assert(c.env[1].duplicate == 2 && c.env[1].ext == kEnvLightKey && c.env[1].light_key == 7 && !c.env[1].light_type);
+    assert(c.table_count[0] == 2 && c.table_count[1] == kChromaTableAbsent && c.table_count[2] == 0 && c.table_count[3] == 1 && c.table_count[4] == 0);
+    assert(c.table[0] == 1 && c.table[1] == 7 && c.table[2] == 2 && c.table[3] == 9 && c.table[4] == 5 && c.table[5] == 0);
+    chroma_free(c, released); assert(live == 0);
+    assert(decode(seal(six_chart(NULL), '6'), c) == ChromaLoaded && !c.light_keys && !c.table_pairs); chroma_free(c, released);
+    ChromaChart z;
+    assert(decode(seal(six_chart(twice), '6'), z) == ChromaInvalid && zeroed(z));         // a key twice in one type
+    assert(decode(seal(six_chart(two_flag), '6'), z) == ChromaInvalid && zeroed(z));
+    Bytes plain = env_chart("E", 1, big_type); u8(plain, 0); assert(decode(seal(plain, '6'), z) == ChromaInvalid);   // type 0..4 only
+    assert(decode(seal(env_chart("BigMirrorEnvironment", 2, lights), '6'), z) == ChromaInvalid);   // table byte missing
+    assert(decode(seal(six_chart(keyed), '5'), z) == ChromaInvalid);                       // a v5 reader refuses bits 64/128
+    Bytes cut = six_chart(keyed); cut.pop_back(); assert(decode(seal(cut, '6'), z) == ChromaInvalid);
+    Bytes seven = file; seven[7] = '7'; assert(decode(seven, z) == ChromaInvalid);
+    for (int k = 0; k < 8; ++k) { calls = 0; fail_at = k; assert(decode(file, z) == ChromaInvalid && zeroed(z) && live == 0); }
+    fail_at = -1;
+}
+// The level-8 reference written by tests/chroma_reference.py::reference_sidecar_v6.
+static void reference_v6(const char* path) {
+    FILE* fp = fopen(path, "rb"); assert(fp); Bytes file(1 << 16); size_t n = fread(file.data(), 1, file.size(), fp); fclose(fp); assert(n && n < file.size()); file.resize(n);
+    ChromaChart c; assert(decode(file, c, 0, 4) == ChromaLoaded && !strcmp(c.env_name, "BigMirrorEnvironment") && c.env_count == 2);
+    assert(c.env[0].ext == (kEnvLightKey | kEnvLightType) && c.env[0].light_key == 100 && c.env[0].light_type == 2 && !c.env[0].fields);
+    assert(c.env[1].fields == kEnvDuplicate && c.env[1].ext == kEnvLightKey && c.env[1].light_key == 7);
+    assert(c.light_keys == 1 && c.table_count[1] != kChromaTableAbsent && c.table_count[1] > 0);
+    // Type-1 events: keys 1 and 61 as written (not indices), then an event without lights.
+    const ChromaEvent* e = chroma_find_event(c, 1, 1); assert(e && e->lights == 2 && c.light_ids[e->lights_at] == 1 && c.light_ids[e->lights_at + 1] == 61);
+    assert(chroma_find_event(c, 1, 2) && !chroma_find_event(c, 1, 2)->lights);
+    chroma_free(c, released);
 }
 // The level-7 reference written by tests/chroma_reference.py::reference_sidecar_v5.
 static void reference_v5(const char* path) {
@@ -420,12 +464,13 @@ static void reference_v4(const char* path) {
     chroma_free(c, released);
 }
 int main(int argc, char** argv) {
-    accepts(); refuses(); v2(); v3(); v4(); v5(); assert(live == 0);
+    accepts(); refuses(); v2(); v3(); v4(); v5(); v6(); assert(live == 0);
     if (argc > 1) reference(argv[1]);
     if (argc > 2) reference_v2(argv[2]);
     if (argc > 3) reference_v3(argv[3]);
     if (argc > 4) reference_v4(argv[4]);
     if (argc > 5) reference_v5(argv[5]);
+    if (argc > 6) reference_v6(argv[6]);
     puts("chroma sidecar decoder ok");
     return 0;
 }

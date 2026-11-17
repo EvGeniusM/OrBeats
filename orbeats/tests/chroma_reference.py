@@ -95,3 +95,19 @@ def reference_sidecar_v5() -> bytes:
     ]}}, level=7)
     chart = dict(mode=0, difficulty=4, notes=[], walls=[], events=[], environment=dict(name="FitBeatEnvironment", entries=entries))
     return additive_chroma.encode(LEVEL_ID, [chart])
+
+
+def reference_sidecar_v6() -> bytes:
+    """Level 8: BigMirrorEnvironment, Standard/ExpertPlus. Entry 1 (Exact "NeonTube") renumbers the
+    lights: ILightWithId lightID 100, type 2; entry 2 (Regex "Laser$") copies once with lightID 7.
+    Type-1 events name keys 1 and 61 (a key of a copy), so the chart carries keys and BigMirror's
+    stock table (5 light types)."""
+    chart = {"version": "3.3.0", "basicBeatmapEvents": [
+        {"b": 1, "et": 1, "i": 1, "customData": {"lightID": [1, 61]}}, {"b": 2, "et": 1, "i": 0}],
+        "customData": {"environment": [
+            {"id": "NeonTube", "lookupMethod": "Exact", "components": {"ILightWithId": {"lightID": 100, "type": 2}}},
+            {"id": "Laser$", "lookupMethod": "Regex", "duplicate": 1, "components": {"ILightWithId": {"lightID": 7}}},
+        ]}}
+    records = additive_chroma.extract(chart, lambda beat: beat * 0.5, 8, "BigMirrorEnvironment")
+    records["environment"] = dict(name="BigMirrorEnvironment", entries=records["environment"])
+    return additive_chroma.encode(LEVEL_ID, [dict(mode=0, difficulty=4, **records)])

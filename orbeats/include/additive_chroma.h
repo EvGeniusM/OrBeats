@@ -1,7 +1,8 @@
 // Bounded Chroma sidecar ("BSDACHR1" colours, "BSDACHR2" colours + ring and
 // laser parameters + light gradients, "BSDACHR3" = BSDACHR2 + a static
 // environment block per chart, "BSDACHR4" = BSDACHR3 + environment copies,
-// "BSDACHR5" = BSDACHR4 + TubeBloomPrePassLight/BloomFogEnvironment values):
+// "BSDACHR5" = BSDACHR4 + TubeBloomPrePassLight/BloomFogEnvironment values,
+// "BSDACHR6" = BSDACHR5 + ILightWithId lightID/type and the light-key table):
 // explicit little-endian decode, no struct mapping,
 // whole-file validation before any chart is exposed. No SDK/game dependency so
 // the exact production decoder runs under host sanitizers.
@@ -45,13 +46,20 @@ enum ChromaEnvField { kEnvHasActive = 1, kEnvActive = 2, kEnvScale = 4, kEnvPosi
 static const uint8_t kChromaMaxDuplicate = 100;
 // v5 (stage 5c3): every entry has a component byte after `fields` (and the copy count); its
 // floats follow the vectors in bit order. An entry may then change components only (fields 0).
+// v6 (stage 5c4): ILightWithId lightID (u16 requested key) and type (u8 0..4) after the floats.
 enum ChromaEnvExt { kEnvTubeAlpha = 1, kEnvTubeFog = 2, kEnvFogAttenuation = 4, kEnvFogOffset = 8, kEnvFogStartY = 16, kEnvFogHeight = 32,
-                    kEnvTube = 3, kEnvFog = 60, kEnvExtMask = 63 };
+                    kEnvTube = 3, kEnvFog = 60, kEnvExtMask = 63, kEnvLightKey = 64, kEnvLightType = 128, kEnvLightValues = 192, kEnvExtMaskV6 = 255 };
+// v6: after the environment block, u8 keys; with keys, per light type 0..4 a u16 count
+// (kChromaTableAbsent: Chroma's table has no such lightsID) and (u16 key, u16 index) pairs in
+// Chroma's insertion order. Event lights are then keys, resolved by the plugin's live table.
+static const uint16_t kChromaTableAbsent = 0xFFFF;
+static const int kChromaTableTypes = 5;
 struct ChromaEnvEntry {
     uint8_t method, fields, duplicate, ext; uint16_t id_len; uint32_t id_at;
     float scale[3], position[3], local_position[3], rotation[3], local_rotation[3];
     float tube[2];   // TubeBloomPrePassLight colorAlphaMultiplier, bloomFogIntensityMultiplier
     float fog[4];    // BloomFogEnvironment attenuation, offset, startY (heightFogStartY), height (heightFogHeight)
+    uint16_t light_key; uint8_t light_type;   // ILightWithId lightID / type (kEnvLightKey / kEnvLightType)
 };
 struct ChromaNote  { float time; float rgba[4]; uint8_t x, y, color_type, kind; uint8_t used; };   // used: claimed by a live spawn this level
 struct ChromaWall  { float time, duration; float rgba[4]; int8_t x, y; uint8_t w, h; uint8_t used; };   // x/y signed: decorative walls sit outside the lanes (x = -1, 4)
@@ -60,8 +68,11 @@ struct ChromaChart {
     uint32_t event_count, note_count, wall_count, light_id_count, name_bytes;
     ChromaEnvEntry* env; char* env_ids; uint32_t env_count, env_id_bytes;   // ids: ChromaEnvEntry::id_at/id_len, not terminated
     char env_name[kChromaMaxEnvName + 1];                                    // the map's environment scene; "" without a block
+    uint8_t light_keys;                                                      // v6: event lights are Chroma keys
+    uint16_t table_count[kChromaTableTypes];                                 // kChromaTableAbsent or the pairs of that type
+    uint16_t* table; uint32_t table_pairs;                                   // (key, index) pairs, types in order
 };
-enum { kChromaCounts = 7 };   // events, notes, walls, light ids, name bytes, env entries, env id bytes
+enum { kChromaCounts = 8 };   // events, notes, walls, light ids, name bytes, env entries, env id bytes, table pairs
 enum ChromaDecode { ChromaLoaded, ChromaNoChart, ChromaInvalid };
 
 struct ChromaReader {
@@ -105,14 +116,37 @@ inline bool chroma_walk_env(ChromaReader& r, ChromaChart* fill, uint32_t& entrie
         const uint8_t mask = version >= 4 ? (uint8_t)(kEnvFieldMask | kEnvDuplicate) : (uint8_t)kEnvFieldMask;
         if (!r.ok || (e.fields & ~mask) || ((e.fields & kEnvActive) && !(e.fields & kEnvHasActive))) return false;
         if (e.fields & kEnvDuplicate) { e.duplicate = r.u8(); if (!r.ok || !e.duplicate || e.duplicate > kChromaMaxDuplicate) return false; }
-        if (version >= 5) { e.ext = r.u8(); if (!r.ok || (e.ext & ~kEnvExtMask)) return false; }
+        if (version >= 5) { e.ext = r.u8(); if (!r.ok || (e.ext & ~(version >= 6 ? kEnvExtMaskV6 : kEnvExtMask))) return false; }
         if (!e.fields && !e.ext) return false;   // an entry changes something
         float* vectors[5] = {e.scale, e.position, e.local_position, e.rotation, e.local_rotation};
         for (int v = 0; v < 5; ++v) if (e.fields & (kEnvScale << v)) for (int k = 0; k < 3; ++k) vectors[v][k] = r.real(-kChromaMaxEnvValue, kChromaMaxEnvValue);
         float* values[6] = {&e.tube[0], &e.tube[1], &e.fog[0], &e.fog[1], &e.fog[2], &e.fog[3]};
         for (int v = 0; v < 6; ++v) if (e.ext & (1 << v)) *values[v] = r.real(-kChromaMaxEnvValue, kChromaMaxEnvValue);
+        if (e.ext & kEnvLightKey) e.light_key = r.u16();
+        if (e.ext & kEnvLightType) { e.light_type = r.u8(); if (e.light_type >= kChromaTableTypes) return false; }
         if (!r.ok) return false;
         if (fill) fill->env[i] = e;
+    }
+    return true;
+}
+// BSDACHR6 light-key table: unique keys per type (a 64 Ki-bit map, kept off the stack).
+inline bool chroma_walk_table(ChromaReader& r, ChromaChart* fill, uint32_t& pairs) {
+    static uint8_t seen[65536 / 8];
+    pairs = 0;
+    const uint8_t keys = r.u8(); if (!r.ok || keys > 1) return false;
+    if (fill) fill->light_keys = keys;
+    for (int t = 0; keys && t < kChromaTableTypes; ++t) {
+        const uint16_t n = r.u16(); if (!r.ok) return false;
+        if (fill) fill->table_count[t] = n;
+        if (n == kChromaTableAbsent) continue;
+        if (n > kChromaMaxLights) return false;
+        memset(seen, 0, sizeof(seen));
+        for (uint16_t k = 0; k < n; ++k) {
+            const uint16_t key = r.u16(), index = r.u16(); if (!r.ok || (seen[key >> 3] & (1u << (key & 7)))) return false;
+            seen[key >> 3] |= (uint8_t)(1u << (key & 7));
+            if (fill) { fill->table[2 * (pairs + k)] = key; fill->table[2 * (pairs + k) + 1] = index; }
+        }
+        pairs += n;
     }
     return true;
 }
@@ -175,12 +209,13 @@ inline bool chroma_walk_chart(ChromaReader& r, ChromaChart* fill, uint32_t count
         if (!r.ok || v.time < last_time) return false;
         last_time = v.time; if (fill) fill->walls[i] = v;
     }
-    counts[0] = events; counts[1] = notes; counts[2] = walls; counts[3] = light_total; counts[4] = name_total; counts[5] = counts[6] = 0;
+    counts[0] = events; counts[1] = notes; counts[2] = walls; counts[3] = light_total; counts[4] = name_total; counts[5] = counts[6] = counts[7] = 0;
     if (version >= 3 && !chroma_walk_env(r, fill, counts[5], counts[6], version)) return false;
+    if (version >= 6 && !chroma_walk_table(r, fill, counts[7])) return false;
     return true;
 }
 inline void chroma_free(ChromaChart& chart, void (*release)(void*)) {
-    if (release) { release(chart.events); release(chart.notes); release(chart.walls); release(chart.light_ids); release(chart.names); release(chart.env); release(chart.env_ids); }
+    if (release) { release(chart.events); release(chart.notes); release(chart.walls); release(chart.light_ids); release(chart.names); release(chart.env); release(chart.env_ids); release(chart.table); }
     memset(&chart, 0, sizeof(chart));
 }
 // Validates the WHOLE file, then copies only the requested chart. `out` is
@@ -189,7 +224,7 @@ inline ChromaDecode chroma_decode(const unsigned char* bytes, size_t size, const
                                   ChromaChart& out, void* (*allocate)(size_t), void (*release)(void*)) {
     memset(&out, 0, sizeof(out));
     if (!bytes || !level_id || !allocate || !release || size < 20 || size > kChromaMaxBytes || memcmp(bytes, "BSDACHR", 7) ||
-        bytes[7] < '1' || bytes[7] > '5') return ChromaInvalid;
+        bytes[7] < '1' || bytes[7] > '6') return ChromaInvalid;
     const int version = bytes[7] - '0';
     ChromaReader r = {bytes + 8, size - 8, true};
     uint32_t length = r.u32(); uint64_t digest = r.u64();
@@ -199,7 +234,7 @@ inline ChromaDecode chroma_decode(const unsigned char* bytes, size_t size, const
     r.p += id_size; r.n -= id_size;
     uint32_t charts = r.u32(); if (!r.ok || !charts || charts > kChromaMaxCharts) return ChromaInvalid;
     bool seen[5][5]; memset(seen, 0, sizeof(seen));
-    ChromaReader chosen = {NULL, 0, false}; uint32_t chosen_counts[kChromaCounts] = {0, 0, 0, 0, 0, 0, 0};
+    ChromaReader chosen = {NULL, 0, false}; uint32_t chosen_counts[kChromaCounts] = {0, 0, 0, 0, 0, 0, 0, 0};
     for (uint32_t c = 0; c < charts; ++c) {
         uint8_t m = r.u8(), d = r.u8();
         if (!r.ok || m > 4 || d > 4 || seen[m][d]) return ChromaInvalid;
@@ -218,13 +253,14 @@ inline ChromaDecode chroma_decode(const unsigned char* bytes, size_t size, const
     out.names = (char*)allocate((size_t)chosen_counts[4] + 1);
     out.env = (ChromaEnvEntry*)allocate(sizeof(ChromaEnvEntry) * ((size_t)chosen_counts[5] + 1));
     out.env_ids = (char*)allocate((size_t)chosen_counts[6] + 1);
+    out.table = (uint16_t*)allocate(sizeof(uint16_t) * 2 * ((size_t)chosen_counts[7] + 1));
     uint32_t counts[kChromaCounts];
-    if (!out.events || !out.notes || !out.walls || !out.light_ids || !out.names || !out.env || !out.env_ids ||
+    if (!out.events || !out.notes || !out.walls || !out.light_ids || !out.names || !out.env || !out.env_ids || !out.table ||
         !chroma_walk_chart(chosen, &out, counts, version)) {
         chroma_free(out, release); return ChromaInvalid;
     }
     out.event_count = counts[0]; out.note_count = counts[1]; out.wall_count = counts[2]; out.light_id_count = counts[3]; out.name_bytes = counts[4];
-    out.env_count = counts[5]; out.env_id_bytes = counts[6];
+    out.env_count = counts[5]; out.env_id_bytes = counts[6]; out.table_pairs = counts[7];
     return ChromaLoaded;
 }
 inline bool chroma_near(float a, float b) { float d = a - b; return d >= -kChromaTimeTolerance && d <= kChromaTimeTolerance; }
