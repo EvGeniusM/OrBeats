@@ -156,6 +156,7 @@ struct BombCalls {
     void (*apply)(void*, const void*); int32_t (*property_id)(void*, const void*);
     void* type;                                        // typeof(MaterialPropertyBlockController)
     const void *shared_material, *material_color;      // Renderer.get_sharedMaterial, Material.GetColorImpl (runtime_invoke)
+    const void *find_all, *block_getter; void* bomb_type;   // frame 2: Resources.FindObjectsOfTypeAll(BombNoteController), MPBC.get_materialPropertyBlock
     int32_t simple_id, color_id; bool ready, failed;
 };
 static BombCalls g_bomb;
@@ -163,7 +164,7 @@ static BombSet g_bombs;                          // bombs painted with a map col
 static bool g_bomb_level = false;                // this level's chart colours bombs
 static float g_bomb_original[4]; static bool g_bomb_original_known = false, g_bomb_original_failed = false;
 static void* g_bomb_sample = NULL;               // a painted bomb's MaterialPropertyBlockController: its material gives the original
-struct BombStats { unsigned painted, restored, no_block, full, unknown; };
+struct BombStats { unsigned painted, restored, no_block, full, unknown, prepared; };
 static BombStats g_bstats;
 static void *g_mpbc_class = NULL, *g_bomb_controller_class = NULL;
 static Detour g_spawn_detour; static bool g_spawn_hooked = false;
@@ -279,10 +280,10 @@ static void report_lights() {
 }
 static void report_bombs() {
     const BombStats& b = g_bstats;
-    if (!g_level[0] || !(b.painted | b.restored | b.no_block | b.full | b.unknown)) return;
-    char line[256];
-    snprintf(line, sizeof(line), "[CHROMA] level %s bombs: painted %u, original colour back %u; not applied: no property block %u, "
-             "bomb set full %u, original colour unknown %u", g_level, b.painted, b.restored, b.no_block, b.full, b.unknown);
+    if (!g_level[0] || !(b.painted | b.restored | b.no_block | b.full | b.unknown | b.prepared)) return;
+    char line[288];
+    snprintf(line, sizeof(line), "[CHROMA] level %s bombs: painted %u, original colour back %u, blocks created on frame 2 %u; not applied: "
+             "no property block %u, bomb set full %u, original colour unknown %u", g_level, b.painted, b.restored, b.prepared, b.no_block, b.full, b.unknown);
     say(line);
 }
 static void report_spawn() {
@@ -330,6 +331,12 @@ static void bomb_prepare() {
     const void* to_id = shader ? g_api->class_get_method_from_name(shader, "PropertyToID", 1) : NULL;
     g_bomb.shared_material = renderer ? g_api->class_get_method_from_name(renderer, "get_sharedMaterial", 0) : NULL;
     g_bomb.material_color = material ? g_api->class_get_method_from_name(material, "GetColorImpl", 1) : NULL;
+    void* resources = palette_class(*g_api, *g_classes, "UnityEngine", "Resources");
+    void* bomb_class = palette_class(*g_api, *g_classes, "", "BombNoteController");
+    g_bomb.find_all = resources ? g_api->class_get_method_from_name(resources, "FindObjectsOfTypeAll", 1) : NULL;
+    g_bomb.block_getter = g_mpbc_class ? g_api->class_get_method_from_name(g_mpbc_class, "get_materialPropertyBlock", 0) : NULL;
+    const void* bomb_type = bomb_class ? g_classes->class_get_type(bomb_class) : NULL;
+    g_bomb.bomb_type = bomb_type ? g_classes->type_get_object(bomb_type) : NULL;
     const void* type = g_mpbc_class ? g_classes->class_get_type(g_mpbc_class) : NULL;
     g_bomb.type = type ? g_classes->type_get_object(type) : NULL;
     // The resolved PropertyToID must be the fingerprinted body (no overload picked by mistake).
@@ -598,6 +605,21 @@ static void spawn_jump_hook(void* self, void* note, const void* method) {
     poke<uint8_t>(init, 0x10, hide ? 1 : 0);
     Detour_Stub(&g_spawn_detour, Fn, self, note, method);
     poke<uint8_t>(init, 0x10, saved);
+}
+// Frame 2 of a level that colours bombs (with the environment, managed calls allowed): every bomb the game holds
+// (its pool) gets its property block now, through the getter that creates a missing one, so the Init hook only
+// reads it. Exceptions are caught; a bomb created later without a block is counted as "no property block".
+static void bomb_blocks_prepare() {
+    if (!g_bomb.find_all || !g_bomb.block_getter || !g_bomb.bomb_type) return;
+    void* exc = NULL; void* args[1] = {g_bomb.bomb_type};
+    void* bombs = g_api->runtime_invoke(g_bomb.find_all, NULL, args, &exc);
+    const uintptr_t n = bombs && !exc ? g_api->array_length(bombs) : 0;
+    for (uintptr_t i = 0; i < n && i < 4096; ++i) {
+        void* bomb = peek<void*>(bombs, 0x20 + i * 8); void* controller = NULL;
+        if (!bomb || bomb_block(bomb, controller) || !controller) continue;
+        exc = NULL; g_api->runtime_invoke(g_bomb.block_getter, controller, NULL, &exc);
+        if (!exc && peek<void*>(controller, 0x28)) ++g_bstats.prepared;
+    }
 }
 // Next Update after the first painted bomb (main thread, once per process): the material's own _SimpleColor,
 // which the block now hides -- Chroma's BombColorizer.OriginalColor. Exceptions are caught.
@@ -1077,7 +1099,10 @@ static void time_update_hook(void* self, const void* method) {
     if (g_env_frames < 0) return;
     ++g_env_frames;
     // Only levels with a sidecar (session) change the scene; GradientBackground goes for every one, like Chroma.
-    if (g_env_frames == kEnvApplyFrame && g_session.active && !g_broken) { chroma_env_apply(g_env_host, g_session.chart, g_left_handed); props_build(); }
+    if (g_env_frames == kEnvApplyFrame && g_session.active && !g_broken) {
+        chroma_env_apply(g_env_host, g_session.chart, g_left_handed); props_build();
+        if (g_bomb_level) bomb_blocks_prepare();
+    }
     if (g_env_frames == kEnvDumpFrame && g_env_dump) chroma_env_dump(g_env_host, kEnvDumpFolder);
     if (g_env_frames >= kEnvDumpFrame) g_env_frames = -1;   // once per level, whatever the outcome
 }

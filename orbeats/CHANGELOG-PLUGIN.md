@@ -10,6 +10,9 @@
   then `ApplyChanges`. A bomb painted once gets the material's original colour
   back when the pool reuses it without a map colour (read once per process on
   the next `AudioTimeSyncController.Update`, exceptions caught).
+  Two frames after the load (with the environment) every bomb the game holds
+  gets its property block through the getter that creates a missing one, so
+  the Init hook never allocates.
 - Spawn effect (Chroma `BeatEffectSpawnerSkip`): `HandleNoteDidStartJump` is
   hooked; a note or bomb whose map sets `spawnEffect` (V2 `_disableSpawnEffect`
   inverted) has `_initData.hideNoteSpawnEffect` set to `!spawnEffect` for the
