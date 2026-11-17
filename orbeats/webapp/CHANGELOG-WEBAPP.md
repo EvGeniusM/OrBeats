@@ -1,3 +1,8 @@
+## 0.7.40-orb.13 — bundled plugin 0.8094, unreleased
+
+- The in-game toast preview shows the bundled plugin version 0.8094
+  (Chroma environment mirrored for left-handed players).
+
 ## 0.7.40-orb.12 — the fork installs no upstream build, unreleased
 
 - The app, main plugin and Extras are fork builds (`release_updates.FORK_BUILD`).

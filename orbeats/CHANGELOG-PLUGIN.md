@@ -1,3 +1,14 @@
+## 0.8094 — Chroma environment for left-handed players (not verified on PS4)
+
+- Stage 5c1. In left-handed mode Chroma mirrors every environment transform of
+  a map; 0.8088–0.8093 applied them unmirrored. Now, when the level's
+  `PlayerSpecificSettings.leftHanded` is set (`GameplayCoreSceneSetupData`
+  field `playerSpecificSettings` checked by name and offset), `scale`,
+  `position` and `localPosition` get x × −1 and rotations the Euler angles
+  (x, −y, −z) — Chroma's quaternion mirror (x, −y, −z, w) for Unity's order.
+- Log: `left-handed` in the `[CHROMA] id=…` line and `left-handed mirror` in
+  the `[CHROMA ENV]` summary.
+
 ## 0.8093 — Chroma lightID: colours of single lights (not verified on PS4)
 
 - Declares `ORB_CHROMA_V6`. A light event whose sidecar record carries light

@@ -327,7 +327,7 @@ size_t chroma_env_dump(const ChromaEnvHost& host, const char* folder) {
 namespace {
 static ChromaRegex g_entry_regex, g_background_regex;
 struct ApplyStats { unsigned entries, applied, not_found, objects, active, scale, position, rotation, skipped, background,
-                    copies, copied, lights, refused, refusal_lines; };
+                    copies, copied, lights, refused, refusal_lines; bool mirror; };
 // One entry on one object; returns false when a managed call threw.
 static bool apply_one(Walk& w, const ChromaEnvEntry& e, const ChromaEnvLines::Ref& ref, ApplyStats& s) {
     const Methods& m = w.m;
@@ -338,13 +338,16 @@ static bool apply_one(Walk& w, const ChromaEnvEntry& e, const ChromaEnvLines::Re
         bool value = (fields & kEnvActive) != 0; void* args[1] = {&value};
         w.call(m.set_active, ref.object, args, "GameObject.SetActive"); ++s.active;
     }
-    // Chroma TransformData.Apply: scale, then local position or position, then local rotation or rotation.
+    // Chroma TransformData.Apply: scale, then local position or position, then local rotation or rotation;
+    // left-handed players get every value mirrored first.
     float vector[3]; void* args[1] = {vector};
-    if (fields & kEnvScale) { memcpy(vector, e.scale, sizeof(vector)); w.call(m.set_scale, ref.transform, args, "Transform.set_localScale"); ++s.scale; }
-    if (fields & kEnvLocalPosition) { memcpy(vector, e.local_position, sizeof(vector)); w.call(m.set_local_position, ref.transform, args, "Transform.set_localPosition"); ++s.position; }
-    else if (fields & kEnvPosition) { memcpy(vector, e.position, sizeof(vector)); w.call(m.set_position, ref.transform, args, "Transform.set_position"); ++s.position; }
-    if (fields & kEnvLocalRotation) { memcpy(vector, e.local_rotation, sizeof(vector)); w.call(m.set_local_euler, ref.transform, args, "Transform.set_localEulerAngles"); ++s.rotation; }
-    else if (fields & kEnvRotation) { memcpy(vector, e.rotation, sizeof(vector)); w.call(m.set_euler, ref.transform, args, "Transform.set_eulerAngles"); ++s.rotation; }
+    #define ORB_ENV_VALUE(source, rotation) do { memcpy(vector, source, sizeof(vector)); if (s.mirror) chroma_env_mirror(vector, rotation); } while (0)
+    if (fields & kEnvScale) { ORB_ENV_VALUE(e.scale, false); w.call(m.set_scale, ref.transform, args, "Transform.set_localScale"); ++s.scale; }
+    if (fields & kEnvLocalPosition) { ORB_ENV_VALUE(e.local_position, false); w.call(m.set_local_position, ref.transform, args, "Transform.set_localPosition"); ++s.position; }
+    else if (fields & kEnvPosition) { ORB_ENV_VALUE(e.position, false); w.call(m.set_position, ref.transform, args, "Transform.set_position"); ++s.position; }
+    if (fields & kEnvLocalRotation) { ORB_ENV_VALUE(e.local_rotation, true); w.call(m.set_local_euler, ref.transform, args, "Transform.set_localEulerAngles"); ++s.rotation; }
+    else if (fields & kEnvRotation) { ORB_ENV_VALUE(e.rotation, true); w.call(m.set_euler, ref.transform, args, "Transform.set_eulerAngles"); ++s.rotation; }
+    #undef ORB_ENV_VALUE
     return !w.failed;
 }
 // -- 5b copies --
@@ -446,11 +449,11 @@ static void duplicate_object(Walk& w, const ChromaEnvEntry& e, size_t line_index
 }
 } // namespace
 
-bool chroma_env_apply(const ChromaEnvHost& host, const ChromaChart& chart) {
+bool chroma_env_apply(const ChromaEnvHost& host, const ChromaChart& chart, bool left_handed) {
     if (!lookup_ready(host)) return false;
     Walk w(*host.api, *host.classes, host.log); Collected got;
     if (!collect(w, got, true)) return false;
-    ApplyStats s; memset(&s, 0, sizeof(s));
+    ApplyStats s; memset(&s, 0, sizeof(s)); s.mirror = left_handed;
     char line[kEnvMaxPath + 160];
     // GradientBackground: off for every Chroma level (Chroma EnvironmentEnhancementManager.DelayedStart).
     if (!g_background_regex.size) chroma_regex_compile(kEnvGradientBackground, strlen(kEnvGradientBackground), g_background_regex);
@@ -503,10 +506,10 @@ bool chroma_env_apply(const ChromaEnvHost& host, const ChromaChart& chart) {
         snprintf(line, sizeof(line), "[CHROMA ENV] %s threw after %u entries; the rest of the environment unchanged", w.what, s.entries);
         host.log(line); return false;
     }
-    snprintf(line, sizeof(line), "[CHROMA ENV] %s: %u of %u entries applied to %u objects (active %u, scale %u, position %u, rotation %u); "
+    snprintf(line, sizeof(line), "[CHROMA ENV] %s: %u of %u entries applied to %u objects (active %u, scale %u, position %u, rotation %u%s); "
              "found nothing %u; ring/box parts skipped %u; GradientBackground off %u; duplicated %u copies of %u objects (lights registered %u), "
-             "duplicate refused %u", got.scenes, s.applied, chart.env_count, s.objects, s.active, s.scale, s.position, s.rotation, s.not_found,
-             s.skipped, s.background, s.copies, s.copied, s.lights, s.refused);
+             "duplicate refused %u", got.scenes, s.applied, chart.env_count, s.objects, s.active, s.scale, s.position, s.rotation,
+             s.mirror ? ", left-handed mirror" : "", s.not_found, s.skipped, s.background, s.copies, s.copied, s.lights, s.refused);
     host.log(line);
     return true;
 }

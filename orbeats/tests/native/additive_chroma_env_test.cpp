@@ -69,6 +69,12 @@ int main() {
     assert(chroma_env_clone_kind("Spectrogram") == kCloneRefused && chroma_env_clone_kind("LightRotationEventEffect") == kCloneRefused);
     assert(chroma_env_clone_kind("TrackLaneRing") == kCloneRefused && chroma_env_clone_kind("TubeBloomPrePassLightWithIdX") == kCloneRefused);
     assert(chroma_env_clone_kind("") == kCloneRefused && chroma_env_clone_kind(NULL) == kCloneRefused);
+    // Left-handed mirror (Chroma TransformData.Apply): vectors flip x, Euler rotations flip y and z.
+    float v[3] = {1.5f, -2.0f, 3.0f};
+    chroma_env_mirror(v, false); assert(v[0] == -1.5f && v[1] == -2.0f && v[2] == 3.0f);
+    chroma_env_mirror(v, false); assert(v[0] == 1.5f && v[1] == -2.0f && v[2] == 3.0f);   // twice = unchanged
+    float r[3] = {10.0f, 20.0f, -30.0f};
+    chroma_env_mirror(r, true); assert(r[0] == 10.0f && r[1] == -20.0f && r[2] == 30.0f);
     // Comma lists for the dump's classes column: bounded, unchanged when full.
     char list[16] = "";
     assert(chroma_env_list_add(list, sizeof(list), "Mirror") && !strcmp(list, "Mirror"));

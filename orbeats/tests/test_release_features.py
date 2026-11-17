@@ -314,7 +314,7 @@ def console_with_plugin(monkeypatch, elf):
 def test_release_without_chroma_never_replaces_a_chroma_console_plugin(monkeypatch, tmp_path):
     blob = main_artifact(tmp_path).read_bytes()
     feed(monkeypatch, manifest(blob), blob)
-    f = console_with_plugin(monkeypatch, b"\x7fELF" + b"\0" * 60 + b"=== OrBeats v0.8093 started ===\0ORB_CHROMA_V6\0")
+    f = console_with_plugin(monkeypatch, b"\x7fELF" + b"\0" * 60 + b"=== OrBeats v0.8094 started ===\0ORB_CHROMA_V6\0")
     monkeypatch.setattr(library, "deploy_plugin", lambda *a, **k: pytest.fail("must not install"))
     with pytest.raises(ValueError, match="Chroma level 6"):
         updates.install(CONFIG, "main")

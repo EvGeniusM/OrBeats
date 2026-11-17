@@ -72,6 +72,13 @@ inline uint8_t chroma_env_allowed(uint8_t fields, unsigned object_flags) {
     return out;
 }
 
+// Chroma TransformData.Apply in left-handed mode (Heck Mirror): scale, position and
+// local position get x * -1; a rotation mirrors as the quaternion (x, -y, -z, w),
+// which for Unity's Euler order (Z, X, Y) is the Euler triple (x, -y, -z).
+inline void chroma_env_mirror(float v[3], bool rotation) {
+    if (rotation) { v[1] = -v[1]; v[2] = -v[2]; } else v[0] = -v[0];
+}
+
 // Stage 5b copies (Chroma "duplicate"). Chroma stops above 100 found objects;
 // the plugin skips that one entry. 512 copies per level at most.
 static const unsigned kEnvMaxDuplicateFound = 100, kEnvMaxClones = 512;
@@ -159,6 +166,7 @@ size_t chroma_env_dump(const ChromaEnvHost& host, const char* folder);
 // and, when `chart.env_name` is a loaded environment scene, applies the chart's
 // entries in file order; a "duplicate" entry copies each found object and
 // changes only the copies, whose ids later entries can find. Logs one summary
-// line. False when nothing could run.
-bool chroma_env_apply(const ChromaEnvHost& host, const ChromaChart& chart);
+// line. False when nothing could run. `left_handed`: the player's mode for this
+// level; Chroma mirrors every transform then (stage 5c1).
+bool chroma_env_apply(const ChromaEnvHost& host, const ChromaChart& chart, bool left_handed);
 } // namespace BsdAdditive

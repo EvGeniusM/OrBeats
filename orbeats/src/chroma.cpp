@@ -87,6 +87,7 @@ static unsigned char* g_page = NULL;            // relocated prefixes: +0 normal
 static const size_t kPageBytes = 4096;
 static int g_diag_events = 0, g_diag_lights = 0;
 // Classes whose field offsets were confirmed through the IL2CPP API.
+static void* g_player_settings_class = NULL;
 static void *g_setup_class, *g_characteristic_class, *g_event_class, *g_manager_class, *g_scheme_class,
             *g_note_data_class, *g_slider_data_class, *g_obstacle_data_class, *g_light_manager_class,
             *g_ring_spawner_class, *g_ring_effect_class, *g_ring_manager_class, *g_ring_class, *g_ring_rotation_class,
@@ -97,6 +98,7 @@ static uintptr_t g_base = 0;
 static Detour g_env_detour; static bool g_env_hooked = false, g_env_dump = false;
 static int g_env_frames = -1;   // -1 idle; counts Update calls after a level load
 static ChromaEnvHost g_env_host;
+static bool g_left_handed = false;   // this level's PlayerSpecificSettings.leftHanded (stage 5c1)
 // Stage 3b: armed when SetColorForId, RegisterLight and Interpolate match and the clock hook is in.
 static bool g_lights = false, g_lights_level = false;   // level: the sidecar carries light indices
 static Detour g_set_color_detour; static bool g_set_color_hooked = false;
@@ -234,10 +236,10 @@ static void start_level(void* setup) {
     report_effects(); memset(&g_stats, 0, sizeof(g_stats)); g_level[0] = 0;
     memset(&g_lstats, 0, sizeof(g_lstats)); g_group_count = 0; g_lights_level = false; g_level_clock = NULL; g_clock_pending = true;
     g_claimed_event = NULL; g_claimed_record = NULL;
-    g_session.end(chroma_release); g_diag_events = 0; g_diag_lights = 0; reset_effect_state();
+    g_session.end(chroma_release); g_diag_events = 0; g_diag_lights = 0; reset_effect_state(); g_left_handed = false;
     if (g_broken || !setup) return;
-    static const FieldSpec setup_fields[] = {{"beatmapKey", 0x10}};
-    if (!confirm(g_setup_class, g_api->object_get_class(setup), "GameplayCoreSceneSetupData", setup_fields, 1)) return;
+    static const FieldSpec setup_fields[] = {{"beatmapKey", 0x10}, {"playerSpecificSettings", 0x40}};
+    if (!confirm(g_setup_class, g_api->object_get_class(setup), "GameplayCoreSceneSetupData", setup_fields, 2)) return;
     BeatmapKey key = peek<BeatmapKey>(setup, 0x10);
     char id[40];
     if (!key.characteristic || key.difficulty < 0 || key.difficulty > 4 || !ascii(key.level_id, id, sizeof(id)) ||
@@ -249,6 +251,11 @@ static void start_level(void* setup) {
     char line[224];
     if (g_diagnostic) { snprintf(line, sizeof(line), "[CHROMA DIAG] level id=%s mode=%d difficulty=%d", id, mode, key.difficulty); say(line); return; }
     if (mode < 0) return;
+    // Left-handed players: Chroma mirrors the environment's transforms (stage 5c1).
+    static const FieldSpec player_fields[] = {{"_leftHanded", 0x10}};
+    void* player = peek<void*>(setup, 0x40);
+    if (player && confirm(g_player_settings_class, g_api->object_get_class(player), "PlayerSpecificSettings", player_fields, 1))
+        g_left_handed = peek<uint8_t>(player, 0x10) != 0;
     char path[160]; snprintf(path, sizeof(path), "%s%s-chroma.bin", kFolder, id);
     g_failed_bytes = 0;
     size_t size = 0; bool opened = false; unsigned char* bytes = read_file(path, size, opened);
@@ -276,8 +283,9 @@ static void start_level(void* setup) {
         }
     }
     g_lights_level = g_lights && chart.light_id_count && g_light_keys;
-    snprintf(line, sizeof(line), "[CHROMA] id=%s mode=%s difficulty=%d events=%u notes=%u walls=%u light ids=%u%s", id, kModes[mode], key.difficulty,
-             chart.event_count, chart.note_count, chart.wall_count, chart.light_id_count, g_lights_level ? " (per light)" : "");
+    snprintf(line, sizeof(line), "[CHROMA] id=%s mode=%s difficulty=%d events=%u notes=%u walls=%u light ids=%u%s%s", id, kModes[mode], key.difficulty,
+             chart.event_count, chart.note_count, chart.wall_count, chart.light_id_count, g_lights_level ? " (per light)" : "",
+             g_left_handed ? " left-handed" : "");
     say(line);
 }
 static void load_hook(void* self, const void* method) {
@@ -796,7 +804,7 @@ static void time_update_hook(void* self, const void* method) {
     if (g_env_frames < 0) return;
     ++g_env_frames;
     // Only levels with a sidecar (session) change the scene; GradientBackground goes for every one, like Chroma.
-    if (g_env_frames == kEnvApplyFrame && g_session.active && !g_broken) chroma_env_apply(g_env_host, g_session.chart);
+    if (g_env_frames == kEnvApplyFrame && g_session.active && !g_broken) chroma_env_apply(g_env_host, g_session.chart, g_left_handed);
     if (g_env_frames == kEnvDumpFrame && g_env_dump) chroma_env_dump(g_env_host, kEnvDumpFolder);
     if (g_env_frames >= kEnvDumpFrame) g_env_frames = -1;   // once per level, whatever the outcome
 }
