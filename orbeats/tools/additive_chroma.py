@@ -49,6 +49,7 @@ MAX_CHARTS = 25
 MAX_LIGHTS = 1024
 MAX_TIME = 3600.0
 MAX_COLOR = 16.0
+MAX_COLOR_V10 = 100.0  # level 10 (BTS 30097: alpha up to 48.9); written only in BSDACHR8
 EVENT_KEYS = frozenset({"color", "_color"})
 # Event keys Chroma never reads (CustomDataTypes.cs; editors write `spin`): accepted, never written (stage 5d).
 IGNORED_EVENT_KEYS = frozenset({"spin"})
@@ -179,15 +180,15 @@ def _number(value, what):
     return value
 
 
-def color(value):
-    """3 or 4 finite numbers in 0..16; alpha defaults to 1."""
+def color(value, limit=MAX_COLOR):
+    """3 or 4 finite numbers in 0..limit (16; 100 from level 10); alpha defaults to 1."""
     if not isinstance(value, list) or len(value) not in (3, 4):
         raise ValueError("invalid Chroma color")
     out = [float(_number(v, "Chroma color component")) for v in value]
     if len(out) == 3:
         out.append(1.0)
-    if any(not 0.0 <= v <= MAX_COLOR for v in out):
-        raise ValueError("Chroma color component outside 0..16")
+    if any(not 0.0 <= v <= limit for v in out):
+        raise ValueError("Chroma color component outside 0..%g" % limit)
     return out
 
 
@@ -399,6 +400,12 @@ def environment(chart, level=4):
             values.update(_light_values(entry["_lightID"], None))
         if values:
             record["components"] = values
+        if level >= 10 and entry.get(prefix + "track") is not None:
+            # Level 10 (C1): names here; additive_chroma_anim.animations numbers them.
+            import additive_chroma_anim
+            record["tracks"] = additive_chroma_anim.entry_tracks(entry[prefix + "track"])
+        elif level >= 10 and prefix + "track" in entry:
+            raise ValueError("invalid Chroma environment track")
         if len(record) == 2:
             continue  # nothing to change (e.g. only a no-op component)
         out.append(record)
@@ -500,7 +507,7 @@ def _effects(custom, legacy):
     return flags, out
 
 
-def _gradient(value, beat, seconds):
+def _gradient(value, beat, seconds, limit=MAX_COLOR):
     """V2 `_lightGradient` -> dict(start, end, duration seconds, easing) or ValueError."""
     if not isinstance(value, dict) or set(value) - GRADIENT_FIELDS or not {"_duration", "_startColor", "_endColor"} <= set(value):
         raise ValueError("invalid Chroma _lightGradient")
@@ -511,7 +518,7 @@ def _gradient(value, beat, seconds):
     easing = value.get("_easing", "easeLinear")
     if easing not in EASINGS:
         raise ValueError("unsupported Chroma gradient easing " + str(easing)[:40])
-    return dict(start=color(value["_startColor"]), end=color(value["_endColor"]), duration=duration, easing=EASINGS[easing])
+    return dict(start=color(value["_startColor"], limit), end=color(value["_endColor"], limit), duration=duration, easing=EASINGS[easing])
 
 
 def _neutral(fields):
@@ -548,6 +555,7 @@ def fades_agree(rows):
 
 
 def _events(chart, legacy, seconds, level=1, scene=None, keys=False):
+    limit = MAX_COLOR_V10 if level >= 10 else MAX_COLOR
     if legacy:
         rows = [
             (e.get("_time", 0), e.get("_type"), e.get("_value", 0), _custom(e, True), "_color", "_lightID")
@@ -607,7 +615,7 @@ def _events(chart, legacy, seconds, level=1, scene=None, keys=False):
             flags |= FLAG_COLOR
         gradient = None
         if legacy and level >= 3 and custom.get("_lightGradient") is not None:
-            gradient = _gradient(custom["_lightGradient"], beat, seconds)
+            gradient = _gradient(custom["_lightGradient"], beat, seconds, limit)
             flags |= FLAG_GRADIENT
         props = props_of.get(i) if kind in prop_types else None
         if props:
@@ -618,7 +626,7 @@ def _events(chart, legacy, seconds, level=1, scene=None, keys=False):
                 index=counters[kind],
                 time=float(seconds(beat)),
                 value=value,
-                rgba=color(custom[color_key]) if color_key in custom else [0.0, 0.0, 0.0, 0.0],
+                rgba=color(custom[color_key], limit) if color_key in custom else [0.0, 0.0, 0.0, 0.0],
                 lights=lights,
             )
             if level >= 2:
@@ -639,6 +647,7 @@ def extract(chart, seconds, level=1, scene=None):
     lightID through its Chroma table); None writes no light indices."""
     legacy = is_v2(chart)
     notes, walls = [], []
+    limit = MAX_COLOR_V10 if level >= 10 else MAX_COLOR
 
     def note(entry, x, y, c, beat, kind, key):
         custom = _custom(entry, legacy)
@@ -646,7 +655,7 @@ def extract(chart, seconds, level=1, scene=None):
         if key in custom or flags:
             record = dict(time=float(seconds(beat)), x=x, y=y, color_type=c, kind=kind)
             if key in custom:
-                record["rgba"] = color(custom[key])
+                record["rgba"] = color(custom[key], limit)
             if flags:
                 record["flags"] = flags
             notes.append(record)
@@ -677,10 +686,14 @@ def extract(chart, seconds, level=1, scene=None):
         if key in custom:
             start = float(seconds(beat))
             end = float(seconds(_number(beat, "wall beat") + _number(duration, "wall duration")))
-            walls.append(dict(time=start, x=x, y=y, w=w, h=h, duration=end - start, rgba=color(custom[key])))
+            walls.append(dict(time=start, x=x, y=y, w=w, h=h, duration=end - start, rgba=color(custom[key], limit)))
     notes.sort(key=lambda v: v["time"])
     walls.sort(key=lambda v: v["time"])
     entries = environment(chart, level) if level >= 4 else []
+    animation = None
+    if level >= 10:
+        import additive_chroma_anim
+        animation = additive_chroma_anim.animations(chart, seconds, entries)
     # Level 8: copies register new keys and ILightWithId renumbers lights, so the plugin
     # keeps Chroma's live table (stock table of the scene + registrations) and the
     # events carry the keys themselves.
@@ -695,6 +708,8 @@ def extract(chart, seconds, level=1, scene=None):
         ]
     if entries:
         out["environment"] = entries  # the importer wraps it with the environment name
+    if animation and animation["events"]:
+        out["animation"] = animation  # level 10: tracks of `entries` index animation["tracks"]
     return out
 
 
