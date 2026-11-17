@@ -23,9 +23,12 @@ const state={wallChecks:new Map()};
 const chart={characteristic:'Standard',difficulty:'Expert',ne:false,me:false,chroma:false,cinema:false};
 const map=(diffs)=>({versions:[{diffs}]});
 if(compatibility(map([chart])).status!=='likely')throw Error('Expected vanilla metadata hint');
-for(const flag of ['ne','me','chroma','cinema']){
+for(const flag of ['ne','me','chroma']){
  if(compatibility(map([{...chart,[flag]:true}])).status!=='unsupported')throw Error(flag);
 }
+const cinema=compatibility(map([{...chart,cinema:true}]));
+if(cinema.status!=='unknown'||!cinema.reason.includes('Cinema video is not shown'))throw Error('Cinema is checked, not refused');
+if(compatibility(map([{...chart,cinema:true,ne:true}])).status!=='unsupported')throw Error('Cinema does not hide other blockers');
 if(compatibility(map([chart,{...chart,ne:true}])).status!=='subset')throw Error('Mixed pack is never a plain install');
 if(compatibility(map([{...chart,characteristic:'OneSaber'}])).status!=='likely')throw Error('OneSaber');
 if(compatibility(map([{...chart,characteristic:'360Degree'}])).status!=='likely')throw Error('Rotation');

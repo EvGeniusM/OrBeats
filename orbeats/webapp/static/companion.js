@@ -238,7 +238,7 @@ function compatibility(map) {
 	if (wallBlockers.length) return {status: "unsupported", label: "Not compatible", reason: wallBlockers.join("; ")};
 	if (!Array.isArray(diffs) || !diffs.length) return {status: "unknown", label: "Needs validation", reason: "Chart metadata is missing. The archive will be validated before installation."};
 	const reasons = new Set(), leftOut = new Set();
-	let incomplete = false, vanilla = 0, chroma = false, installable = 0;
+	let incomplete = false, vanilla = 0, chroma = false, cinema = false, installable = 0;
 	const mods = {ne: "Noodle Extensions", me: "Mapping Extensions", chroma: "Chroma", cinema: "Cinema"};
 	for (const d of diffs) {
 		if (!d || typeof d !== "object") { incomplete = true; continue; }
@@ -253,6 +253,8 @@ function compatibility(map) {
 		if (!d.characteristic || !["Easy", "Normal", "Hard", "Expert", "ExpertPlus"].includes(d.difficulty)) partial = true;
 		for (const [key, label] of Object.entries(mods)) {
 			if (d[key] === true && key === "chroma" && chromaCapable) { chroma = true; partial = true; }
+			// Cinema only adds a video; a suggestion is ignored, a requirement is refused when the archive is checked.
+			else if (d[key] === true && key === "cinema") { cinema = true; partial = true; }
 			else if (d[key] === true) blockers.add(label);
 			else if (d[key] !== false) partial = true;
 		}
@@ -266,7 +268,8 @@ function compatibility(map) {
 		for (const blocker of blockers) reasons.add(blocker);
 		if (partial) incomplete = true;
 	}
-	const leftOutNote = leftOut.size ? ` Not installed: ${[...leftOut].join(", ")} (no notes, an older version, or Lawless, not supported yet).` : "";
+	const leftOutNote = (cinema ? " Cinema video is not shown on PS4; a map that requires Cinema is refused when the archive is checked." : "") +
+		(leftOut.size ? ` Not installed: ${[...leftOut].join(", ")} (no notes, an older version, or Lawless, not supported yet).` : "");
 	// Nothing is installed by default; a mod-free Lawless set is still offered as the explicit vanilla part.
 	// Only when every readable chart was left out; malformed metadata stays "Needs validation" below.
 	if (!installable && leftOut.size && vanilla) reasons.add("Lawless charts are installed only as the vanilla part");

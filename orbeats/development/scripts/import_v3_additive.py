@@ -196,6 +196,14 @@ def cosmetic_only(custom, allowed, chroma_ok=False, notes=None):
             continue
         if key in empty_lists and value == []:
             continue
+        if key == '_suggestions' and isinstance(value, list) and 'Cinema' in value:
+            # Cinema only plays a video behind the map; without it (PC without the mod, PS4) the map plays the same.
+            rest = [item for item in value if item != 'Cinema']
+            if not rest or (chroma_ok and all(item == 'Chroma' for item in rest)):
+                line = 'Cinema suggestion ignored: the video is not shown on PS4'
+                if notes is not None and line not in notes:
+                    notes.append(line)
+                continue
         if (chroma_ok and key in ('_requirements', '_suggestions') and isinstance(value, list) and value
                 and all(item == 'Chroma' for item in value)):
             continue  # level-1 Chroma colors only; the caller proved every key is supported

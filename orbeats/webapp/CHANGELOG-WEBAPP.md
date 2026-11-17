@@ -1,3 +1,10 @@
+## 0.7.40-orb.22 — Cinema maps are checked, not refused, unreleased
+
+- BeatSaver's `cinema` flag no longer marks a map "Not compatible": it shows
+  "Needs validation" with the note that the video is not shown on PS4; the
+  downloaded archive decides (pipeline 0.5403-orb.18 ignores a Cinema suggestion
+  and refuses a Cinema requirement).
+
 ## 0.7.40-orb.21 — bundled plugin 0.8102, unreleased
 
 - The in-game toast preview shows the bundled plugin version 0.8102 (Chroma

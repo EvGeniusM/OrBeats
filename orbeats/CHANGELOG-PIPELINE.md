@@ -1,3 +1,12 @@
+## 0.5403-orb.18 — Cinema suggestion no longer refuses a map, unreleased
+
+- `_suggestions` in Info.dat or a difficulty may list `Cinema` (alone, or next to
+  `Chroma` when the Chroma check passes): it is ignored and reported as
+  "Cinema suggestion ignored: the video is not shown on PS4". Cinema only plays a
+  video behind the map; the map plays the same without it. `_requirements:
+  ["Cinema"]`, a lower-case `cinema` and any other mod next to it are still
+  refused. InfoV4 custom data stays strict.
+
 ## 0.5403-orb.17 — Chroma level 11: `Standard` materials, geometry, V2 fog, unreleased
 
 - With a plugin declaring `ORB_CHROMA_V11` (0.8101): V2 `_materials` / V3

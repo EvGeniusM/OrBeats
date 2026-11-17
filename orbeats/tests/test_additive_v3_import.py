@@ -319,3 +319,29 @@ def test_descriptive_metadata_is_not_installed_and_is_reported():
 def test_malformed_descriptive_metadata_is_refused(custom):
     with pytest.raises(ValueError, match='descriptive|settings'):
         imp.cosmetic_only(custom, set())
+
+
+def test_cinema_suggestion_alone_is_ignored_and_reported():
+    # Cinema only shows a video behind the map (not on PS4); PC without the mod plays it too.
+    notes = []
+    imp.cosmetic_only({'_suggestions': ['Cinema']}, set(), notes=notes)
+    imp.cosmetic_only({'_suggestions': ['Cinema']}, set(), notes=notes)
+    assert notes == ['Cinema suggestion ignored: the video is not shown on PS4']
+
+
+def test_cinema_suggestion_next_to_supported_chroma_is_ignored():
+    notes = []
+    imp.cosmetic_only({'_suggestions': ['Chroma', 'Cinema']}, set(), chroma_ok=True, notes=notes)
+    assert notes == ['Cinema suggestion ignored: the video is not shown on PS4']
+
+
+@pytest.mark.parametrize('custom,chroma_ok', [
+    ({'_requirements': ['Cinema']}, False),           # a requirement is never optional
+    ({'_suggestions': ['Chroma', 'Cinema']}, False),  # Chroma still needs a supported chart
+    ({'_suggestions': ['Cinema', 'Noodle Extensions']}, False),
+    ({'_suggestions': ['Cinema', 'Noodle Extensions']}, True),
+    ({'_suggestions': ['cinema']}, False),            # exact SongCore name only
+])
+def test_cinema_does_not_admit_other_mod_metadata(custom, chroma_ok):
+    with pytest.raises(ValueError, match='custom metadata'):
+        imp.cosmetic_only(custom, set(), chroma_ok=chroma_ok)

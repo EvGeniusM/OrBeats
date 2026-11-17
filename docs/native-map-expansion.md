@@ -79,6 +79,10 @@ rotation events have their own native preservation path.
 - No Noodle Extensions, Mapping Extensions, Cinema, Vivify, custom Unity
   environments or unknown runtime requirements. Do not silently strip their
   gameplay/visual behaviours.
+- Exception: a Cinema *suggestion* (`_suggestions: ["Cinema"]`, alone or next to
+  a supported Chroma suggestion) is ignored and reported, because Cinema only plays
+  a video behind the map and PC without the mod plays the map the same (pipeline
+  0.5403-orb.18). No video is shown on PS4. A Cinema *requirement* is still refused.
 - Chroma is supported only at level 1, and only with a plugin that declares
   `ORB_CHROMA_V1` (plugin 0.8083 candidate, pipeline 0.5400-orb.2; colours partly
   verified on PS4). Accepted keys: `color`/`_color` on basic light events, colour notes,
