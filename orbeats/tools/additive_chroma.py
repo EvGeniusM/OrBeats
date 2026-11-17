@@ -49,6 +49,8 @@ MAX_LIGHTS = 1024
 MAX_TIME = 3600.0
 MAX_COLOR = 16.0
 EVENT_KEYS = frozenset({"color", "_color"})
+# Event keys Chroma never reads (CustomDataTypes.cs; editors write `spin`): accepted, never written (stage 5d).
+IGNORED_EVENT_KEYS = frozenset({"spin"})
 LIGHT_KEYS = frozenset({"lightID", "_lightID"})  # accepted at every level; written from level 6 (stage 3b)
 # Level 6 (stage 3b): the light switch types whose lightsID is type + 1 on every
 # stock environment; other types keep colouring the whole group.
@@ -147,6 +149,9 @@ V3_LISTS = (
     ("basicBeatmapEvents", "event"),
 )
 V2_LISTS = (("_notes", "note"), ("_obstacles", "wall"), ("_events", "event"))
+# Top-level V3 chart keys no game or Heck code reads (editor leftovers, BeatSaver 3b4ab): the
+# importer drops them unparsed (stage 5d).
+RAW_KEYS = frozenset({"rawEnvironment"})
 _ID = re.compile(r"bsd_additive_[0-9a-f]{24}")
 
 
@@ -202,7 +207,7 @@ def unsupported_keys(chart, level=1):
             if not isinstance(entry, dict):
                 continue
             custom = _custom(entry, legacy)
-            place, allowed = group, EVENT_KEYS | LIGHT_KEYS | effect_keys if group == "event" else OBJECT_KEYS
+            place, allowed = group, EVENT_KEYS | LIGHT_KEYS | IGNORED_EVENT_KEYS | effect_keys if group == "event" else OBJECT_KEYS
             if group == "bomb" or (legacy and group == "note" and entry.get("_type") == 3):
                 place, allowed = "bomb", frozenset()
             elif legacy and group == "event" and entry.get("_type") in (14, 15):
@@ -223,7 +228,7 @@ def unsupported_keys(chart, level=1):
     if not legacy:
         # Any other object list (event boxes, waypoints...) may not carry customData.
         for name, value in chart.items():
-            if name in known or not isinstance(value, list):
+            if name in known or name in RAW_KEYS or not isinstance(value, list):
                 continue
             for entry in value:
                 if isinstance(entry, dict) and entry.get("customData"):

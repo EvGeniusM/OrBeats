@@ -316,6 +316,9 @@ def import_song(source, output, ffmpeg='ffmpeg', chroma=False):
                     elif index != 0:
                         raise ValueError('invalid lighting environment index')
                     # Empty table + index0 uses the authored root environment.
+                if isinstance(raw, dict) and str(raw.get('version', '')).startswith('3.'):
+                    # Top-level keys nothing reads (additive_chroma.RAW_KEYS): dropped unparsed.
+                    raw = {k: v for k, v in raw.items() if k not in ('rawEnvironment',)}
                 try:
                     if str(raw.get('version', '')).startswith('3.') and isinstance(raw.get('customData'), dict):
                         custom = raw['customData']

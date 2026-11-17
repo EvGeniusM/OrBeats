@@ -1,3 +1,13 @@
+## 0.5403-orb.14 — Chroma: inert `spin` and `rawEnvironment`, unreleased
+
+- `spin` in an event's customData is accepted at every Chroma level and never
+  written: Chroma does not read it (only V2 `_counterSpin`, still unsupported).
+  Other unknown event keys are refused as before. Unblocks BeatSaver 3c41b.
+- A V3 chart's top-level `rawEnvironment` (an editor leftover no game or Heck
+  code reads) is dropped unparsed by the V3 importer and accepted by the native
+  V3 path; inside `customData` it is still refused. Unblocks BeatSaver 3b4ab.
+- Sidecar bytes and the plugin level are unchanged.
+
 ## 0.5403-orb.13 — Chroma level 8: ILightWithId and light keys, unreleased
 
 - With a plugin declaring `ORB_CHROMA_V8` (0.8094), V3 environment entries may

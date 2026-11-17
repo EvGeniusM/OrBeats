@@ -29,6 +29,7 @@ def convert(data, audio_data, njs):
         "_customData",
         "rotationEvents",
         "waypoints",
+        "rawEnvironment",  # read by nothing (editor leftover); accepted unparsed, never copied
     )
     obj(data, keys, "V3 source")
     if (
