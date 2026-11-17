@@ -76,11 +76,12 @@ static const CodeSpec kInterpolate = {0x2811650, 0x9f0, UINT64_C(0x96bbdcd27d0c4
 // LateUpdateRing and never ran). Prologue 17 B without RIP-relative operands: the SDK stub is used.
 static const CodeSpec kRingsLate = {0x1c9f040, 0x152, UINT64_C(0xfa0f92a765bfa0bb)};
 static const CodeSpec kBoxRefresh = {0x19987d0, 0x430, UINT64_C(0xc7bf9d6982ecb3a9)};  // ParametricBoxController.Refresh
-// Stage 5d (level 9): bomb colours (Chroma BombColorizer). Patched: BombNoteController.Init (prologue 20 B without RIP
-// operands, SDK stub). Called directly, never patched: thin icall wrappers that allocate nothing (their MethodInfo
+// Stage 5d (level 9): bomb colours (Chroma BombColorizer). Patched: NoteController.Init (prologue 17 B without RIP
+// operands, SDK stub), bombs only (class checked): 2.04 inlines BombNoteController.Init into
+// BasicBeatmapObjectManager.ProcessNoteData, which calls NoteController.Init directly (0.8096 HW: hook never ran). Called directly, never patched: thin icall wrappers that allocate nothing (their MethodInfo
 // argument is unused) -- Component.GetComponentInChildren(Type,bool), MaterialPropertyBlock.SetColor(int,Color),
 // MaterialPropertyBlockController.ApplyChanges; Shader.PropertyToID once per process on the level load.
-static const CodeSpec kBombInit = {0x1b632b0, 0x60, UINT64_C(0x2911f05755c0540e)};
+static const CodeSpec kBombInit = {0x1b63310, 0x300, UINT64_C(0x74663b50c5a35ccb)};   // NoteController.Init
 static const CodeSpec kInChildren = {0x2e5d8c0, 0xa0, UINT64_C(0x6614e6b4bef63559)};
 static const CodeSpec kBlockColor = {0x2e11cd0, 0x90, UINT64_C(0xbac4b6b206acc988)};
 static const CodeSpec kApplyBlock = {0x19ac010, 0xa0, UINT64_C(0x34cc8beb2dd11af4)};
@@ -547,9 +548,10 @@ static void* bomb_block(void* bomb, void*& controller) {
     if (!controller || !confirm(g_mpbc_class, g_api->object_get_class(controller), "MaterialPropertyBlockController", fields, 2)) return NULL;
     return peek<void*>(controller, 0x28);
 }
-static void bomb_init_hook(void* self, void* data, const void* spawn, const void* method) {
-    Detour_Stub(&g_bomb_detour, void (*)(void*, void*, const void*, const void*), self, data, spawn, method);
+static void bomb_init_hook(void* self, void* data, const void* spawn, float end_rotation, float scale, bool rotate, bool random, const void* method) {
+    Detour_Stub(&g_bomb_detour, void (*)(void*, void*, const void*, float, float, bool, bool, const void*), self, data, spawn, end_rotation, scale, rotate, random, method);
     if (g_broken || !g_bomb.ready || !self) return;
+    if (g_bomb_controller_class && g_api->object_get_class(self) != g_bomb_controller_class) return;   // notes: nothing to do
     const ChromaNote* record = NULL;
     if (g_bomb_level && g_session.active && data) {
         static const FieldSpec fields[] = {{"<time>k__BackingField", 0x10}, {"<colorType>k__BackingField", 0x30},
@@ -1255,7 +1257,7 @@ bool chroma_install(const ChromaHost& host) {
             g_bomb.property_id = (int32_t (*)(void*, const void*))(host.base + kPropertyId.rva);
             Detour_Construct(&g_bomb_detour, DetourMode_x64);
             g_bomb_hooked = Detour_DetourFunction(&g_bomb_detour, host.base + kBombInit.rva, (void*)bomb_init_hook) != NULL;
-            say(g_bomb_hooked ? "[CHROMA] bomb colours armed (BombNoteController.Init); NOT hardware verification"
+            say(g_bomb_hooked ? "[CHROMA] bomb colours armed (NoteController.Init, bombs only); NOT hardware verification"
                               : "[CHROMA] bomb hook failed; bombs keep the game's colour");
         } else say("[CHROMA] bomb fingerprints differ or no clock; bombs keep the game's colour");
         if (code_matches(host.base, kSpawnJump)) {

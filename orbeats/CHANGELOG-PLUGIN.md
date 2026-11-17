@@ -1,3 +1,12 @@
+## 0.8097 — Chroma bomb colours on NoteController.Init (not verified on PS4)
+
+- Hardware run of 0.8096 (BeatSaver 30277): bombs stayed black (`painted 0`,
+  blocks created 36). 2.04 inlines `BombNoteController.Init` into
+  `BasicBeatmapObjectManager.ProcessNoteData`, which calls `NoteController.Init`
+  directly, so the 0.8096 hook never ran. The plugin now hooks
+  `NoteController.Init` (new fingerprint, 17-byte prologue without RIP
+  operands, SDK stub) and acts only for `BombNoteController` objects.
+
 ## 0.8096 — Chroma level 9: bomb colours, spawn effect, `_propID` (not verified on PS4)
 
 - Stage 5d. Marker `ORB_CHROMA_V9`; sidecar `BSDACHR7` (note flags byte, bomb

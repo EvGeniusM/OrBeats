@@ -1,3 +1,8 @@
+## 0.7.40-orb.16 — bundled plugin 0.8097, unreleased
+
+- The in-game toast preview shows the bundled plugin version 0.8097 (Chroma
+  bomb colours hooked on `NoteController.Init`).
+
 ## 0.7.40-orb.15 — bundled plugin 0.8096, unreleased
 
 - The in-game toast preview shows the bundled plugin version 0.8096 (Chroma
