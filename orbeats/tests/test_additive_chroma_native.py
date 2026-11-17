@@ -80,3 +80,12 @@ def test_environment_regex_engine_and_dump_helpers(tmp_path):
     for name, marker in (("_regex", b"regex ok"), ("_env", b"env ok")):
         binary = build(tmp_path, name)
         assert marker in subprocess.run([str(binary)], check=True, capture_output=True).stdout
+
+
+def test_animate_track_core_matches_the_python_reference(tmp_path):
+    binary = build(tmp_path, "_anim")
+    sys.path[:0] = [str(ROOT / "orbeats/tools"), str(ROOT / "orbeats/tests")]
+    module = pytest.importorskip("chroma_reference")
+    cases = tmp_path / "anim-cases.bin"
+    cases.write_bytes(module.anim_cases())   # C1: easings, keyframes, repeat, interruption, mid-song start
+    assert b"chroma anim ok" in subprocess.run([str(binary), str(cases)], check=True, capture_output=True).stdout
