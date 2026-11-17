@@ -68,7 +68,9 @@ static const CodeSpec kTimeUpdate = {0x1b3e500, 0xe40, UINT64_C(0x6e8d1d45af2d95
 static const CodeSpec kSetColor = {0x19a21e0, 0x1f1, UINT64_C(0x0b4ef09031439a12)};  // LightWithIdManager.SetColorForId
 static const CodeSpec kInterpolate = {0x2811650, 0x9f0, UINT64_C(0x96bbdcd27d0c4e9d)};  // Tweening.Interpolation.Interpolate
 // Stage 5c2: rings and parametric boxes keep the map's placement (both or neither).
-static const CodeSpec kRingLate = {0x1c9e900, 0x0e0, UINT64_C(0xb86c320d85976ab4)};    // TrackLaneRing.LateUpdateRing
+// TrackLaneRingsManager.LateUpdate: 2.04 inlines TrackLaneRing.LateUpdateRing here (no call to it exists; 0.8094 hooked
+// LateUpdateRing and never ran). Prologue 17 B without RIP-relative operands: the SDK stub is used.
+static const CodeSpec kRingsLate = {0x1c9f040, 0x152, UINT64_C(0xfa0f92a765bfa0bb)};
 static const CodeSpec kBoxRefresh = {0x19987d0, 0x430, UINT64_C(0xc7bf9d6982ecb3a9)};  // ParametricBoxController.Refresh
 static const char kEnvDumpFlag[] = "/data/GoldHEN/AFR/CUSA12878/additive/chroma-env-dump";
 static const char kEnvDumpFolder[] = "/data/GoldHEN/AFR/CUSA12878/additive/env-dump/";
@@ -104,6 +106,7 @@ static ChromaEnvHost g_env_host;
 static bool g_left_handed = false;   // this level's PlayerSpecificSettings.leftHanded (stage 5c1)
 static ChromaEnvOffsets g_offsets;      // stage 5c2: rings with a rotation offset, boxes with a kept placement (this level)
 static Detour g_ring_detour, g_box_detour; static bool g_parts_hooked = false;
+static bool g_ring_logged = false;   // one log line per level with the first ring offset pose
 // Stage 3b: armed when SetColorForId, RegisterLight and Interpolate match and the clock hook is in.
 static bool g_lights = false, g_lights_level = false;   // level: the sidecar carries light indices
 static Detour g_set_color_detour; static bool g_set_color_hooked = false;
@@ -253,7 +256,7 @@ static void start_level(void* setup) {
     g_keys_level = false; g_mark_count = 0;
     g_claimed_event = NULL; g_claimed_record = NULL;
     g_session.end(chroma_release); g_diag_events = 0; g_diag_lights = 0; reset_effect_state(); g_left_handed = false;
-    g_offsets.ring_count = g_offsets.box_count = 0; g_offsets.full = 0;   // the previous level's objects are gone
+    g_offsets.ring_count = g_offsets.box_count = 0; g_offsets.full = 0; g_ring_logged = false;   // the previous level's objects are gone
     if (g_broken || !setup) return;
     static const FieldSpec setup_fields[] = {{"beatmapKey", 0x10}, {"playerSpecificSettings", 0x40}};
     if (!confirm(g_setup_class, g_api->object_get_class(setup), "GameplayCoreSceneSetupData", setup_fields, 2)) return;
@@ -867,17 +870,32 @@ static void time_update_hook(void* self, const void* method) {
 }
 
 // ── stage 5c2: rings and boxes keep the map's placement ─────────────────────
-// Chroma TrackLaneRingOffset.ApplyOffset for rings with a rotation offset; every other ring takes the game's path.
-static void ring_late_hook(void* self, float f, const void* method) {
-    typedef void (*Fn)(void*, float, const void*);
-    const EnvOffset* o = g_offsets.ring_count && self && g_offsets.calls
-        ? env_offset_live(g_offsets.rings, g_offsets.ring_count, (uintptr_t)self, (uintptr_t)peek<void*>(self, 0x50), peek<uintptr_t>(self, 0x10)) : NULL;
-    if (!o) { ((Fn)(g_page + 256))(self, f, method); return; }
-    EnvVec offset; memcpy(&offset, (char*)self + 0x40, sizeof(offset));
-    const RingPose p = chroma_ring_pose(o->rotation, offset, peek<float>(self, 0x20), peek<float>(self, 0x24), peek<float>(self, 0x30), peek<float>(self, 0x34), f);
-    void* transform = (void*)o->transform;
-    ((void (*)(void*, EnvQuat, const void*))g_offsets.set_rotation)(transform, p.rotation, g_offsets.set_rotation_mi);
-    ((void (*)(void*, EnvVec, const void*))g_offsets.set_position)(transform, p.position, g_offsets.set_position_mi);
+// Chroma TrackLaneRingOffset.ApplyOffset for rings with a rotation offset. The game's LateUpdate places every ring
+// first (euler (0,0,rotZ), position); rings in this level's table then get Chroma's pose instead.
+
+static void rings_late_hook(void* self, const void* method) {
+    Detour_Stub(&g_ring_detour, void (*)(void*, const void*), self, method);
+    if (!g_offsets.ring_count || !self || !g_offsets.calls) return;
+    void* rings = peek<void*>(self, 0x40);   // TrackLaneRing[] (field checked at arm)
+    const uintptr_t n = rings ? g_api->array_length(rings) : 0;
+    if (!n || n > 1024) return;
+    const float f = ((float (*)(const void*))g_offsets.factor)(g_offsets.factor_mi);
+    for (uintptr_t i = 0; i < n; ++i) {
+        void* ring = peek<void*>(rings, 0x20 + i * 8);
+        const EnvOffset* o = ring ? env_offset_live(g_offsets.rings, g_offsets.ring_count, (uintptr_t)ring, (uintptr_t)peek<void*>(ring, 0x50), peek<uintptr_t>(ring, 0x10)) : NULL;
+        if (!o) continue;
+        EnvVec offset; memcpy(&offset, (char*)ring + 0x40, sizeof(offset));
+        const RingPose p = chroma_ring_pose(o->rotation, offset, peek<float>(ring, 0x20), peek<float>(ring, 0x24), peek<float>(ring, 0x30), peek<float>(ring, 0x34), f);
+        void* transform = (void*)o->transform;
+        ((void (*)(void*, EnvQuat, const void*))g_offsets.set_rotation)(transform, p.rotation, g_offsets.set_rotation_mi);
+        ((void (*)(void*, EnvVec, const void*))g_offsets.set_position)(transform, p.position, g_offsets.set_position_mi);
+        if (!g_ring_logged) {
+            g_ring_logged = true;
+            char line[200]; snprintf(line, sizeof(line), "[CHROMA ENV] first ring offset pose: rotZ %.1f, rotation %.3f %.3f %.3f %.3f, z %.2f",
+                                     (double)peek<float>(ring, 0x24), (double)p.rotation.x, (double)p.rotation.y, (double)p.rotation.z, (double)p.rotation.w, (double)p.position.z);
+            say(line);
+        }
+    }
 }
 // Chroma ParametricBoxControllerTransformOverride: Refresh keeps the recorded local position/scale.
 static void box_refresh_hook(void* self, const void* method) {
@@ -963,19 +981,17 @@ bool chroma_install(const ChromaHost& host) {
                 : g_env_dump ? "[CHROMA ENV] environment armed (2 frames after load) and dump armed (60 frames, one file per level)"
                              : "[CHROMA ENV] environment armed: applied 2 frames after the load of a level with a sidecar; NOT hardware verification");
         }
-        // Stage 5c2: both hooks or neither. The SDK stub of LateUpdateRing would copy a RIP-relative MOV; ours is used.
-        const uintptr_t ring_late = host.base + kRingLate.rva;
-        if (g_env_hooked && code_matches(host.base, kRingLate) && code_matches(host.base, kBoxRefresh) &&
-            chroma_load_trampoline((const unsigned char*)ring_late, ring_late, g_page + 256, 64, 0x28)) {
+        // Stage 5c2: both hooks or neither.
+        if (g_env_hooked && code_matches(host.base, kRingsLate) && code_matches(host.base, kBoxRefresh)) {
             memset(&g_offsets, 0, sizeof(g_offsets));
             Detour_Construct(&g_ring_detour, DetourMode_x64); Detour_Construct(&g_box_detour, DetourMode_x64);
-            const bool ring = Detour_DetourFunction(&g_ring_detour, ring_late, (void*)ring_late_hook) != NULL;
+            const bool ring = Detour_DetourFunction(&g_ring_detour, host.base + kRingsLate.rva, (void*)rings_late_hook) != NULL;
             const bool box = ring && Detour_DetourFunction(&g_box_detour, host.base + kBoxRefresh.rva, (void*)box_refresh_hook) != NULL;
             if (ring && !box) Detour_RestoreFunction(&g_ring_detour);
             g_parts_hooked = ring && box;
         }
         g_env_host.offsets = g_parts_hooked ? &g_offsets : NULL;
-        if (g_env_hooked) say(g_parts_hooked ? "[CHROMA ENV] ring/box placement armed (LateUpdateRing, ParametricBoxController.Refresh); NOT hardware verification"
+        if (g_env_hooked) say(g_parts_hooked ? "[CHROMA ENV] ring/box placement armed (TrackLaneRingsManager.LateUpdate, ParametricBoxController.Refresh); NOT hardware verification"
                                              : "[CHROMA ENV] ring/box fingerprints differ or hooks failed; ring and box parts stay where the game puts them");
         // Stage 3b: needs the clock (own lights' fades), SetColorForId, RegisterLight and Interpolate.
         if (g_env_hooked && code_matches(host.base, kSetColor) && code_matches(host.base, kInterpolate)) {

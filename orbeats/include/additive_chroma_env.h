@@ -141,6 +141,7 @@ struct ChromaEnvOffsets {
     // Compiled Transform setters (MethodInfo name checked), filled by the first apply;
     // the frame hooks take the game's path until `calls` is set.
     void *set_rotation, *set_position, *set_scale; const void *set_rotation_mi, *set_position_mi, *set_scale_mi;
+    void* factor; const void* factor_mi;   // static TimeHelper.get_interpolationFactor (0.8095: the rings hook needs it)
     bool calls;
 };
 inline int env_offset_find(const EnvOffset* items, uint16_t count, uintptr_t key) {

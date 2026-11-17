@@ -381,8 +381,8 @@ struct ApplyStats { unsigned entries, applied, not_found, objects, active, scale
                     relit, renumbered, lights_refused, pending_full; bool mirror; };
 // -- 5c2 rings and boxes --
 // Compiled code of a one-argument method, its MethodInfo name checked (methodPointer 0x0, name 0x18, metadata v31).
-static bool compiled(const Api& a, void* klass, const char* name, void*& code, const void*& info) {
-    info = klass ? a.class_get_method_from_name(klass, name, 1) : NULL;
+static bool compiled(const Api& a, void* klass, const char* name, void*& code, const void*& info, int args = 1) {
+    info = klass ? a.class_get_method_from_name(klass, name, args) : NULL;
     if (!info) return false;
     const char* actual = *(const char* const*)((const char*)info + 0x18);
     code = *(void* const*)info;
@@ -397,13 +397,17 @@ static bool arm_offsets(Walk& w, ChromaEnvOffsets* o) {
         {"_prevRotZ", 0x20}, {"_rotZ", 0x24}, {"_prevPosZ", 0x30}, {"_posZ", 0x34}, {"_positionOffset", 0x40}, {"_transform", 0x50}};
     for (size_t i = 0; i < sizeof(ring_fields) / sizeof(ring_fields[0]); ++i) if (!field(a, w.ring_class, ring_fields[i].name, ring_fields[i].offset)) return false;
     if (!field(a, w.box_class, "_transform", 0x68)) return false;
+    // 2.04 inlines LateUpdateRing into TrackLaneRingsManager.LateUpdate, which the plugin hooks: _rings 0x40 (TrackLaneRing[]).
+    void* manager_class = palette_class(a, w.c, "", "TrackLaneRingsManager");
+    if (!manager_class || !field(a, manager_class, "_rings", 0x40)) return false;
     void* object_class = palette_class(a, w.c, "UnityEngine", "Object");
     if (!object_class || !field(a, object_class, "m_CachedPtr", 0x10)) return false;
     if (!o->calls) {
         void* tr_class = palette_class(a, w.c, "UnityEngine", "Transform");
         o->calls = compiled(a, tr_class, "set_localRotation", o->set_rotation, o->set_rotation_mi) &&
                    compiled(a, tr_class, "set_localPosition", o->set_position, o->set_position_mi) &&
-                   compiled(a, tr_class, "set_localScale", o->set_scale, o->set_scale_mi);
+                   compiled(a, tr_class, "set_localScale", o->set_scale, o->set_scale_mi) &&
+                   compiled(a, palette_class(a, w.c, "", "TimeHelper"), "get_interpolationFactor", o->factor, o->factor_mi, 0);
     }
     return o->calls;
 }

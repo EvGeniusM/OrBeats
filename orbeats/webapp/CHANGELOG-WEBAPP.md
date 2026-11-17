@@ -1,3 +1,8 @@
+## 0.7.40-orb.14 — bundled plugin 0.8095, unreleased
+
+- The in-game toast preview shows the bundled plugin version 0.8095 (Chroma
+  ring rotation offsets applied on the ring manager).
+
 ## 0.7.40-orb.13 — bundled plugin 0.8094, unreleased
 
 - The in-game toast preview shows the bundled plugin version 0.8094

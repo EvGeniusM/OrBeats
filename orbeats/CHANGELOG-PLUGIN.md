@@ -1,3 +1,16 @@
+## 0.8095 — Chroma ring rotation offsets on the ring manager (not verified on PS4)
+
+- Hardware run of 0.8094 (BeatSaver 4404f with ring rotations): the rings kept
+  the game's rotation. 2.04 inlines `TrackLaneRing.LateUpdateRing` into
+  `TrackLaneRingsManager.LateUpdate` — the binary has no call to it — so the
+  0.8094 hook never ran. The plugin now hooks `TrackLaneRingsManager.LateUpdate`
+  (new fingerprint; the SDK stub, prologue without RIP-relative operands): the
+  game places every ring, then each ring of this level's table gets Chroma's
+  offset pose (`TimeHelper.interpolationFactor` read through its compiled
+  getter). Ring positions (fields) were already right on hardware.
+- Log: `ring/box placement armed (TrackLaneRingsManager.LateUpdate, …)` and one
+  `[CHROMA ENV] first ring offset pose: …` line per level that uses it.
+
 ## 0.8094 — Chroma environment: left-handed mirror, rings and boxes, TubeBloom and fog, light keys (not verified on PS4)
 
 - Stage 5c1. In left-handed mode Chroma mirrors every environment transform of
