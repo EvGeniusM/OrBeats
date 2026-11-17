@@ -403,4 +403,4 @@ def test_strip_drops_materials():
 def test_plugin_declares_level_eleven():
     from pathlib import Path
     code = (Path(__file__).resolve().parents[1] / "src/main.cpp").read_text(encoding="utf-8")
-    assert "ORB_CHROMA_V10 ORB_CHROMA_V11\"" in code and '#define PLUGIN_VERSION "v0.8101"' in code
+    assert "ORB_CHROMA_V10 ORB_CHROMA_V11\"" in code and '#define PLUGIN_VERSION "v0.8102"' in code

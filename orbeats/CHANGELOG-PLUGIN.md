@@ -1,3 +1,11 @@
+## 0.8102 — Chroma C2: Custom/SimpleLit found among the loaded shaders
+
+- On PS4 (0.8101, 2026-11-17) `Shader.Find("Custom/SimpleLit")` returned
+  nothing, so no geometry was created (2a488 black with white lasers, 2a48d
+  without its picture). The shader is now also looked up by name among the
+  loaded shaders (`Resources.FindObjectsOfTypeAll(Shader)`); if it is still
+  missing, up to six similar names go to the log.
+
 ## 0.8101 — Chroma C2: `Standard` geometry, materials and the V2 fog track (level 11)
 
 - Declares `ORB_CHROMA_V11` and reads `BSDACHR9` sidecars. Environment entries

@@ -802,6 +802,26 @@ struct GeometryKit {
     int32_t scene; bool ok; const char* why;
 };
 static bool overload(const Api& a, const void* info, uintptr_t base, uintptr_t rva) { return info && base && *(void* const*)info == (void*)(base + rva); }
+// Custom/SimpleLit among the loaded shaders (Resources.FindObjectsOfTypeAll(Shader), by Object.get_name). Not
+// found: up to 6 names containing "SimpleLit" (or the first 6 shaders) go to the log.
+static void* loaded_shader(Walk& w) {
+    const Api& a = w.a;
+    void* all = w.find_all(palette_class(a, w.c, "UnityEngine", "Shader"));
+    if (!all || w.failed) return NULL;
+    const uintptr_t n = a.array_length(all);
+    char names[400], first[400]; names[0] = first[0] = 0; int similar = 0, any = 0;
+    for (uintptr_t i = 0; i < n && !w.failed; ++i) {
+        void* shader = component_at(all, i); char name[96];
+        if (!shader || !w.text(w.call(w.m.name, shader, NULL, "Object.get_name"), name, sizeof(name))) continue;
+        if (!strcmp(name, kChromaStandardShader)) return shader;
+        if (similar < 6 && strstr(name, "SimpleLit")) { chroma_env_list_add(names, sizeof(names), name); ++similar; }
+        if (any < 6) { chroma_env_list_add(first, sizeof(first), name); ++any; }
+    }
+    if (!names[0]) memcpy(names, first, sizeof(names));
+    char line[520]; snprintf(line, sizeof(line), "[CHROMA GEOMETRY] %lu shaders loaded, none named %s; similar: %s", (unsigned long)n, kChromaStandardShader, names[0] ? names : "-");
+    w.log(line);
+    return NULL;
+}
 static void geometry_kit(Walk& w, const ChromaEnvHost& host, GeometryKit& k) {
     const Api& a = w.a; const PaletteApis& c = w.c;
     memset(&k, 0, sizeof(k)); k.why = "Unity methods missing";
@@ -826,6 +846,8 @@ static void geometry_kit(Walk& w, const ChromaEnvHost& host, GeometryKit& k) {
     k.renderer_type = w.type_of(renderer_class); k.collider_type = w.type_of(collider_class);
     void* name = a.string_new(kChromaStandardShader); void* args[1] = {name};
     k.shader = name ? w.call(find, NULL, args, "Shader.Find") : NULL;
+    w.failed = false;
+    if (!k.shader) k.shader = loaded_shader(w);   // HW 0.8101: Shader.Find misses shaders that came from a bundle
     if (w.failed || !k.shader) { k.why = w.failed ? w.what : "shader Custom/SimpleLit not loaded"; w.failed = false; return; }
     k.metallic = a.string_new("_Metallic"); k.string_class = name ? a.object_get_class(name) : NULL;
     k.keywords = k.string_class ? a.array_new(k.string_class, kChromaStandardKeywordCount) : NULL;

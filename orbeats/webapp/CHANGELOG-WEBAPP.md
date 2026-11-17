@@ -1,3 +1,8 @@
+## 0.7.40-orb.21 — bundled plugin 0.8102, unreleased
+
+- The in-game toast preview shows the bundled plugin version 0.8102 (Chroma
+  C2: the geometry shader is found among the loaded shaders).
+
 ## 0.7.40-orb.20 — bundled plugin 0.8101, unreleased
 
 - The in-game toast preview shows the bundled plugin version 0.8101 (Chroma
