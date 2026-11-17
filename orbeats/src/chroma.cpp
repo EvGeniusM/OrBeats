@@ -141,6 +141,12 @@ static LightMark g_marks[kLightMarks]; static int g_mark_count = 0;
 struct LightStats { unsigned events, selected, outside, global, mismatch, refused, keys, marks_full; };
 static LightStats g_lstats;
 static void* g_claimed_event = NULL; static ChromaEvent* g_claimed_record = NULL;   // last light event and its record
+// Stage 5d: V2 `_propID` groups of each light group, built once per level after the environment (copies included).
+static bool g_prop_level = false;   // this level's chart has events with _propID
+static uint16_t g_prop_group[kLightGroups][kLightGroupMax]; static uint16_t g_prop_lights[kLightGroups], g_prop_groups[kLightGroups];
+static bool g_prop_ready[kLightGroups];
+struct PropStats { unsigned events, selected, outside, early, failed; };
+static PropStats g_pstats;
 
 // Stage 5d: bombs.
 static Detour g_bomb_detour; static bool g_bomb_hooked = false;
@@ -287,8 +293,16 @@ static void report_spawn() {
              g_level, t.shown, t.hidden, t.layout);
     say(line);
 }
+static void report_props() {
+    const PropStats& t = g_pstats;
+    if (!g_level[0] || !(t.events | t.early | t.failed)) return;
+    char line[224];
+    snprintf(line, sizeof(line), "[CHROMA] level %s propID: events %u (lights selected %u, group numbers past the last %u); "
+             "whole groups (before the groups were built %u, groups unavailable %u)", g_level, t.events, t.selected, t.outside, t.early, t.failed);
+    say(line);
+}
 static void report_effects() {
-    report_lights(); report_bombs(); report_spawn();
+    report_lights(); report_bombs(); report_spawn(); report_props();
     const EffectStats& t = g_stats;
     if (!g_level[0] || !(t.ring | t.ring_filtered | t.ring_fallback | t.step | t.step_fallback | t.pair | t.pair_fallback | t.single | t.single_fallback |
                          t.gradient | t.gradient_off | t.gradient_fallback)) return;
@@ -335,6 +349,7 @@ static void start_level(void* setup) {
     memset(&g_bstats, 0, sizeof(g_bstats)); g_bomb_level = false; g_bomb_sample = NULL;
     memset(&g_sstats, 0, sizeof(g_sstats)); g_spawn_level = false;
     g_keys_level = false; g_mark_count = 0;
+    g_prop_level = false; memset(g_prop_ready, 0, sizeof(g_prop_ready)); memset(&g_pstats, 0, sizeof(g_pstats));
     g_claimed_event = NULL; g_claimed_record = NULL;
     g_session.end(chroma_release); g_diag_events = 0; g_diag_lights = 0; reset_effect_state(); g_left_handed = false;
     g_offsets.ring_count = g_offsets.box_count = 0; g_offsets.full = 0; g_ring_logged = false;   // the previous level's objects are gone
@@ -390,6 +405,7 @@ static void start_level(void* setup) {
     g_bomb_level = g_bomb_level && g_bomb.ready;
     g_lights_level = g_lights && chart.light_id_count && g_light_keys;
     g_keys_level = g_lights_level && chart.light_keys;
+    for (uint32_t i = 0; g_lights_level && i < chart.event_count && !g_prop_level; ++i) g_prop_level = (chart.events[i].flags & kChromaPropId) != 0;
     if (g_keys_level) light_table_load(g_table, chart.table_count, chart.table);
     snprintf(line, sizeof(line), "[CHROMA] id=%s mode=%s difficulty=%d events=%u notes=%u walls=%u light ids=%u%s%s%s", id, kModes[mode], key.difficulty,
              chart.event_count, chart.note_count, chart.wall_count, chart.light_id_count, g_lights_level ? " (per light)" : "",
@@ -928,16 +944,18 @@ static void* g_switch_lights_class = NULL;
 // keep the group's current look; an event without lights makes every light follow.
 static void lights_before(void* self, void* event, const ChromaEvent* rec) {
     static const FieldSpec fields[] = {{"_lightsID", 0x68}, {"_event", 0x6c}, {"_lightManager", 0x70}, {"_tweeningManager", 0x80}, {"_colorTween", 0x90}};
-    if (!confirm(g_switch_lights_class, g_api->object_get_class(self), "LightSwitchEventEffect", fields, 5)) { if (rec && rec->lights) ++g_lstats.mismatch; return; }
+    if (!confirm(g_switch_lights_class, g_api->object_get_class(self), "LightSwitchEventEffect", fields, 5)) { if (rec && (rec->lights || rec->props)) ++g_lstats.mismatch; return; }
     const int32_t id = peek<int32_t>(self, 0x68), type = peek<int32_t>(self, 0x6c);
     void* manager = peek<void*>(self, 0x70);
-    const bool lit = rec && rec->lights;
+    const bool prop = rec && rec->props;   // stage 5d: _propID wins over lights (the host writes one or the other)
+    const bool lit = rec && (rec->lights || prop);
     if (type < 0 || type > 4 || id != type + 1) { if (lit) ++g_lstats.mismatch; return; }   // the host mapped type t to lightsID t + 1
     const int i = lit ? group_for(manager, id) : group_index(manager, id);
     if (i < 0) { if (lit) ++g_lstats.mismatch; return; }
     LightGroup& g = g_groups[i];
     if (g_group_off[i]) { if (lit) ++g_lstats.mismatch; return; }
-    if (!lit) { if (g.own) { light_all_follow(g); ++g_lstats.global; } return; }
+    if (prop && !g_prop_ready[i]) { if (g_env_frames >= 0 && g_env_frames < kEnvApplyFrame) ++g_pstats.early; else ++g_pstats.failed; }
+    if (!lit || (prop && !g_prop_ready[i])) { if (g.own) { light_all_follow(g); ++g_lstats.global; } return; }
     if (!g_group_logged[i]) {
         g_group_logged[i] = true;
         char line[160]; snprintf(line, sizeof(line), "[CHROMA] lightID group %d: %u lights recorded", (int)id, (unsigned)g.count); say(line);
@@ -957,6 +975,14 @@ static void lights_before(void* self, void* event, const ChromaEvent* rec) {
             const char* slot = (const char*)colors + 0x20 + (size_t)id * 20;
             if (slot[0]) memcpy(look.color, slot + 4, 16);   // no value yet: Color.clear, as RegisterLight paints it
         }
+    }
+    if (prop) {   // Chroma GetPropagationLightWithIds: the union of the listed groups
+        static uint16_t chosen[kLightGroupMax]; uint32_t outside = 0;
+        const uint16_t n = chroma_prop_select(g_prop_group[i], g_prop_lights[i], g_prop_groups[i], g_session.chart.light_ids + rec->props_at,
+                                              rec->props, chosen, outside);
+        ++g_pstats.events; g_pstats.selected += n; g_pstats.outside += outside;
+        light_select(g, chosen, n, look);
+        return;
     }
     ++g_lstats.events; g_lstats.selected += rec->lights;
     const uint16_t* ids = g_session.chart.light_ids + rec->lights_at;
@@ -1027,6 +1053,20 @@ static void diagnostic_register_hook(void* self, void* light, const void* method
 }
 
 // ── environment dump (stage 5.0, diagnostic) ────────────────────────────────
+// Stage 5d: right after the environment (its copies registered), the groups of every light group of types 0-4,
+// from the lights in Chroma's list order (LightGroup keeps registration order). Managed calls: chroma_env_prop_keys.
+static void props_build() {
+    if (!g_prop_level || !g_lights_level) return;
+    static int32_t keys[kLightGroupMax];
+    for (int i = 0; i < g_group_count; ++i) {
+        LightGroup& g = g_groups[i];
+        if (g.id < 1 || g.id > 5 || !g.count) continue;
+        if (!chroma_env_prop_keys(g_env_host, (void* const*)g.keys, g.count, keys)) return;   // logged; prop events colour whole groups
+        g_prop_groups[i] = chroma_prop_groups(keys, g.count, g_prop_group[i]); g_prop_lights[i] = g.count; g_prop_ready[i] = true;
+        char line[160]; snprintf(line, sizeof(line), "[CHROMA] propID group %d: %u lights in %u groups", (int)g.id, (unsigned)g.count, (unsigned)g_prop_groups[i]);
+        say(line);
+    }
+}
 static void time_update_hook(void* self, const void* method) {
     Detour_Stub(&g_env_detour, void (*)(void*, const void*), self, method);
     if (g_lights_level && g_session.active && !g_broken) {   // the first clock after the level load is this level's
@@ -1037,7 +1077,7 @@ static void time_update_hook(void* self, const void* method) {
     if (g_env_frames < 0) return;
     ++g_env_frames;
     // Only levels with a sidecar (session) change the scene; GradientBackground goes for every one, like Chroma.
-    if (g_env_frames == kEnvApplyFrame && g_session.active && !g_broken) chroma_env_apply(g_env_host, g_session.chart, g_left_handed);
+    if (g_env_frames == kEnvApplyFrame && g_session.active && !g_broken) { chroma_env_apply(g_env_host, g_session.chart, g_left_handed); props_build(); }
     if (g_env_frames == kEnvDumpFrame && g_env_dump) chroma_env_dump(g_env_host, kEnvDumpFolder);
     if (g_env_frames >= kEnvDumpFrame) g_env_frames = -1;   // once per level, whatever the outcome
 }

@@ -1,3 +1,10 @@
+## 0.7.40-orb.15 — bundled plugin 0.8096, unreleased
+
+- The in-game toast preview shows the bundled plugin version 0.8096 (Chroma
+  bomb colours, spawn effect, `_propID`).
+- Chroma level 9 (`ORB_CHROMA_V9`) is recognised in the plugin binary and the
+  capability file (`library_manager.CHROMA_LEVELS = 9`).
+
 ## 0.7.40-orb.14 — bundled plugin 0.8095, unreleased
 
 - The in-game toast preview shows the bundled plugin version 0.8095 (Chroma

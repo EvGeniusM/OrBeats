@@ -270,4 +270,9 @@ size_t chroma_env_dump(const ChromaEnvHost& host, const char* folder);
 // line. False when nothing could run. `left_handed`: the player's mode for this
 // level; Chroma mirrors every transform then (stage 5c1).
 bool chroma_env_apply(const ChromaEnvHost& host, const ChromaChart& chart, bool left_handed);
+// Stage 5d (V2 `_propID`, Chroma LightColorizer.LightsPropagationGrouped): the propagation key of each of `count`
+// lights in list order -- chroma_prop_key(world z, index of its TrackLaneRing in the first ring manager that lists it)
+// or kPropNone for a light that is not a Component (or NULL). Managed calls through runtime_invoke, exceptions caught;
+// call on a level load only (after chroma_env_apply). False: a Unity call failed (logged), keys unusable.
+bool chroma_env_prop_keys(const ChromaEnvHost& host, void* const* lights, uint16_t count, int32_t* keys);
 } // namespace BsdAdditive

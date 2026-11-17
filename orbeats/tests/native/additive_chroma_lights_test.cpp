@@ -9,7 +9,47 @@ static float squared(float t, int32_t ease, const void*) { return ease == 7 ? t 
 static bool near(float a, float b) { return fabsf(a - b) < 1e-5f; }
 static uintptr_t keys[kLightGroupMax]; static LightState state[kLightGroupMax];
 static GroupLook constant(float r) { GroupLook g; memset(&g, 0, sizeof(g)); g.color[0] = r; g.color[3] = 1; return g; }
-int main() {
+// Stage 5d (_propID): Chroma's propagation groups, against tests/chroma_reference.py::prop_group_cases.
+static void prop_reference(const char* path) {
+    FILE* f = fopen(path, "rb"); assert(f);
+    static unsigned char buf[1 << 20]; size_t n = fread(buf, 1, sizeof(buf), f); fclose(f); assert(n && n < sizeof(buf));
+    size_t at = 0; uint32_t sets; memcpy(&sets, buf, 4); at = 4;
+    for (uint32_t s = 0; s < sets; ++s) {
+        uint16_t count; memcpy(&count, buf + at, 2); at += 2;
+        float z[64]; int32_t ring[64], keys[64]; uint16_t expected[64], groups[64];
+        memcpy(z, buf + at, 4u * count); at += 4u * count; memcpy(ring, buf + at, 4u * count); at += 4u * count;
+        memcpy(expected, buf + at, 2u * count); at += 2u * count;
+        for (uint16_t i = 0; i < count; ++i) keys[i] = ring[i] == -2 ? kPropNone : chroma_prop_key(z[i], ring[i]);
+        const uint16_t total = chroma_prop_groups(keys, count, groups);
+        uint16_t most = 0;
+        for (uint16_t i = 0; i < count; ++i) { assert(groups[i] == expected[i]); if (groups[i] != kPropNoGroup && groups[i] + 1 > most) most = (uint16_t)(groups[i] + 1); }
+        assert(total == most);
+    }
+    assert(at == n);
+}
+static void props() {
+    // Mathf.RoundToInt: halves go to the even neighbour.
+    assert(chroma_round_even(0.5f) == 0 && chroma_round_even(1.5f) == 2 && chroma_round_even(2.5f) == 2 && chroma_round_even(-0.5f) == 0);
+    assert(chroma_round_even(-1.5f) == -2 && chroma_round_even(2.4999f) == 2 && chroma_round_even(-2.6f) == -3 && chroma_round_even(7.0f) == 7);
+    assert(chroma_round_even(NAN) == kPropNone && chroma_round_even(3e9f) == kPropNone);
+    // Ring lights group by ring (1000 + index) whatever their z; others by rounded z, in first-seen order.
+    const int32_t keys[] = {chroma_prop_key(10.2f, -1), chroma_prop_key(-3.0f, 2), chroma_prop_key(9.6f, -1), kPropNone, chroma_prop_key(50.0f, 2),
+                            chroma_prop_key(0.0f, 0), chroma_prop_key(-3.4f, -1)};
+    uint16_t g[7]; assert(chroma_prop_groups(keys, 7, g) == 4);
+    assert(g[0] == 0 && g[1] == 1 && g[2] == 0 && g[3] == kPropNoGroup && g[4] == 1 && g[5] == 2 && g[6] == 3);
+    // Selection: the union of the listed groups; numbers past the last group are skipped and counted.
+    const uint16_t ids[] = {1, 9, 0, 1}; uint16_t out[7]; uint32_t outside = 0;
+    const uint16_t n = chroma_prop_select(g, 7, 4, ids, 4, out, outside);
+    assert(n == 4 && outside == 1 && out[0] == 0 && out[1] == 1 && out[2] == 2 && out[3] == 4);
+    outside = 0; const uint16_t far[] = {4};
+    assert(chroma_prop_select(g, 7, 4, far, 1, out, outside) == 0 && outside == 1);
+    // A "copy" registered after the originals (duplicate) groups with them by position, keeping its own index.
+    const int32_t copies[] = {chroma_prop_key(5.0f, -1), chroma_prop_key(5.2f, -1), chroma_prop_key(5.1f, -1)};
+    assert(chroma_prop_groups(copies, 3, g) == 1 && g[2] == 0);
+}
+int main(int argc, char** argv) {
+    props();
+    if (argc > 1) prop_reference(argv[1]);
     LightGroup g; light_group_init(g, 0x1000, 2, keys, state);
     // Registration order, no repeats, never removed; a null key is ignored.
     assert(light_record(g, 0xa0) && light_record(g, 0xb0) && light_record(g, 0xa0) && light_record(g, 0) && light_record(g, 0xc0));

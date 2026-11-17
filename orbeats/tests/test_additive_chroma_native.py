@@ -67,7 +67,11 @@ def test_ring_and_laser_plans_follow_chroma(tmp_path):
 
 def test_per_light_state_follows_chroma_and_the_game_tween(tmp_path):
     binary = build(tmp_path, "_lights")
-    assert b"chroma lights ok" in subprocess.run([str(binary)], check=True, capture_output=True).stdout
+    sys.path[:0] = [str(ROOT / "orbeats/tools"), str(ROOT / "orbeats/tests")]
+    module = pytest.importorskip("chroma_reference")
+    cases = tmp_path / "prop-groups.bin"
+    cases.write_bytes(module.prop_group_cases())   # stage 5d: _propID groups against the Python reference
+    assert b"chroma lights ok" in subprocess.run([str(binary), str(cases)], check=True, capture_output=True).stdout
 
 
 def test_environment_regex_engine_and_dump_helpers(tmp_path):

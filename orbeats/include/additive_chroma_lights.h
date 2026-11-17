@@ -78,6 +78,47 @@ inline float light_progress(const LightTween& t, float now) {
     return p / t.duration;
 }
 inline bool light_tween_done(const LightTween& t, float now) { return now - t.start >= t.duration + t.delay; }
+
+// Stage 5d: V2 `_propID` (Chroma LightColorizer.LightsPropagationGrouped). Each light of a type gets a key --
+// Mathf.RoundToInt(world z), or 1000 + its ring's index when a TrackLaneRing is the light's object or an ancestor --
+// and the groups are numbered in the order their key first appears in the light list. Lights that are not
+// MonoBehaviours (LightWithIds.LightWithId) or are gone have no group.
+static const int32_t kPropNone = INT32_MIN;
+static const uint16_t kPropNoGroup = 0xFFFF;
+// Mathf.RoundToInt (Math.Round: halves to the even neighbour); NaN or beyond +-2^30: kPropNone.
+inline int32_t chroma_round_even(float z) {
+    if (!(z > -1073741824.0f && z < 1073741824.0f)) return kPropNone;
+    const double f = z;
+    int64_t r = (int64_t)f; if ((double)r > f) --r;   // floor
+    const double rest = f - (double)r;
+    if (rest > 0.5 || (rest == 0.5 && (r & 1))) ++r;
+    return (int32_t)r;
+}
+inline int32_t chroma_prop_key(float world_z, int32_t ring_index) { return ring_index >= 0 ? 1000 + ring_index : chroma_round_even(world_z); }
+// group_of_light[i] for keys[0..n); returns the number of groups.
+inline uint16_t chroma_prop_groups(const int32_t* keys, size_t n, uint16_t* group_of_light) {
+    static int32_t seen[kLightGroupMax];
+    uint16_t groups = 0;
+    for (size_t i = 0; i < n && i < kLightGroupMax; ++i) {
+        group_of_light[i] = kPropNoGroup;
+        if (keys[i] == kPropNone) continue;
+        uint16_t g = 0;
+        while (g < groups && seen[g] != keys[i]) ++g;
+        if (g == groups) seen[groups++] = keys[i];
+        group_of_light[i] = g;
+    }
+    return groups;
+}
+// The lights an event with `_propID` selects: indices (ascending) of the lights in the listed groups. Chroma skips
+// group numbers past the last group; they are added to `outside`. `out` holds up to n indices.
+inline uint16_t chroma_prop_select(const uint16_t* group_of_light, uint16_t n, uint16_t groups, const uint16_t* ids, uint16_t id_count,
+                                   uint16_t* out, uint32_t& outside) {
+    uint8_t wanted[kLightGroupMax]; memset(wanted, 0, sizeof(wanted));
+    for (uint16_t k = 0; k < id_count; ++k) { if (ids[k] < groups && ids[k] < kLightGroupMax) wanted[ids[k]] = 1; else ++outside; }
+    uint16_t count = 0;
+    for (uint16_t i = 0; i < n; ++i) if (group_of_light[i] != kPropNoGroup && wanted[group_of_light[i]]) out[count++] = i;
+    return count;
+}
 typedef float (*LightEase)(float, int32_t, const void*);   // Interpolation.Interpolate(t, easeType)
 // ColorTween.GetValue: from + (to - from) * ease(progress).
 inline void light_tween_color(const LightTween& t, float now, LightEase ease, float out[4]) {

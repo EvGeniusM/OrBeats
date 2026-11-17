@@ -1,3 +1,31 @@
+## 0.8096 — Chroma level 9: bomb colours, spawn effect, `_propID` (not verified on PS4)
+
+- Stage 5d. Marker `ORB_CHROMA_V9`; sidecar `BSDACHR7` (note flags byte, bomb
+  records, event propID groups after the lights).
+- Bomb colours (Chroma `BombColorizer`): `BombNoteController.Init` is hooked
+  (fingerprinted, 20-byte prologue without RIP operands). After the game's
+  Init the bomb's `MaterialPropertyBlockController` is found by a direct call
+  of `Component.GetComponentInChildren(Type, bool)` and its block (read from
+  the field, never the allocating getter) gets `_SimpleColor` and `_Color`,
+  then `ApplyChanges`. A bomb painted once gets the material's original colour
+  back when the pool reuses it without a map colour (read once per process on
+  the next `AudioTimeSyncController.Update`, exceptions caught).
+- Spawn effect (Chroma `BeatEffectSpawnerSkip`): `HandleNoteDidStartJump` is
+  hooked; a note or bomb whose map sets `spawnEffect` (V2 `_disableSpawnEffect`
+  inverted) has `_initData.hideNoteSpawnEffect` set to `!spawnEffect` for the
+  call, then restored. The game makes the effect for bombs too.
+- V2 `_propID` (Chroma `LightsPropagationGrouped`): two frames after the load,
+  after the environment and its copies, each light group of types 0–4 gets
+  Chroma's groups (key `Mathf.RoundToInt(world z)`, or `1000 + ring index`
+  when a `TrackLaneRing` is the light's object or an ancestor; numbered by
+  first appearance). An event with `_propID` selects the union of its groups
+  through the lightID path (3b); numbers past the last group are skipped.
+  Before the groups exist, or if they cannot be built, such events colour the
+  whole group.
+- Log: `bomb colours armed`, `spawn effect armed`, `propID group <id>: n lights
+  in g groups`, `bomb original colour …`, and per level `bombs: painted …`,
+  `spawn effect: shown … hidden …`, `propID: events …`.
+
 ## 0.8095 — Chroma ring rotation offsets on the ring manager (not verified on PS4)
 
 - Hardware run of 0.8094 (BeatSaver 4404f with ring rotations): the rings kept

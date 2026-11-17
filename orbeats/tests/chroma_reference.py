@@ -126,3 +126,39 @@ def reference_sidecar_v7() -> bytes:
                          {"_time": 2, "_type": 1, "_value": 0}]}
     records = additive_chroma.extract(chart, lambda beat: beat * 0.5, 9)
     return additive_chroma.encode(LEVEL_ID, [dict(mode=0, difficulty=4, **records)])
+
+
+PROP_NONE = -(2 ** 31)  # a light that is not a MonoBehaviour (or gone): in no group
+
+
+def prop_groups(keys):
+    """Chroma LightColorizer.LightsPropagationGrouped: the group of each light is the order in which its
+    key (round(world z), or 1000 + ring index) first appears; PROP_NONE lights get no group (0xFFFF)."""
+    order, out = {}, []
+    for key in keys:
+        if key == PROP_NONE:
+            out.append(0xFFFF)
+            continue
+        out.append(order.setdefault(key, len(order)))
+    return out
+
+
+def prop_group_cases(count=1000, seed=5):
+    """Random light sets for the native grouping test: per set u16 n, n x f32 z, n x i32 ring (-1 none, -2 not a
+    MonoBehaviour), n x u16 expected group. z values include exact halves (Mathf.RoundToInt rounds them to even)."""
+    import random
+    import struct
+    rng = random.Random(seed)
+    out = bytearray(struct.pack("<I", count))
+    for _ in range(count):
+        n = rng.randint(0, 64)
+        zs, rings, keys = [], [], []
+        for _ in range(n):
+            z = struct.unpack("<f", struct.pack("<f", rng.choice([rng.uniform(-200, 200), rng.randint(-50, 50) + 0.5, float(rng.randint(-5, 5))])))[0]
+            ring = rng.choice([-1, -1, -1, rng.randint(0, 15), -2])
+            zs.append(z)
+            rings.append(ring)
+            keys.append(PROP_NONE if ring == -2 else 1000 + ring if ring >= 0 else round(z))   # Python round: half to even
+        out += struct.pack("<H", n) + struct.pack("<%df" % n, *zs) + struct.pack("<%di" % n, *rings)
+        out += struct.pack("<%dH" % n, *prop_groups(keys))
+    return bytes(out)

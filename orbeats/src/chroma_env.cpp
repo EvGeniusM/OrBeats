@@ -20,6 +20,7 @@
 #include "additive_probe_level.h"
 #include "additive_palette.h"
 #include "additive_chroma_env.h"
+#include "additive_chroma_lights.h"
 
 namespace BsdAdditive {
 namespace {
@@ -704,6 +705,59 @@ static void duplicate_object(Walk& w, const ChromaEnvEntry& e, size_t line_index
 }
 } // namespace
 
+bool chroma_env_prop_keys(const ChromaEnvHost& host, void* const* lights, uint16_t count, int32_t* keys) {
+    if (!host.api || !host.classes || !host.classes->domain_get || !host.log || !lights || !keys) return false;
+    Walk w(*host.api, *host.classes, host.log); const Api& a = w.a;
+    void* component = palette_class(a, w.c, "UnityEngine", "Component");
+    void* tr_class = palette_class(a, w.c, "UnityEngine", "Transform");
+    void* manager_class = palette_class(a, w.c, "", "TrackLaneRingsManager");
+    const void* get_transform = w.method(component, "get_transform", 0);
+    const void* get_position = w.method(tr_class, "get_position", 0);
+    const void* get_parent = w.method(tr_class, "get_parent", 0);
+    w.m.find_all = w.method(palette_class(a, w.c, "UnityEngine", "Resources"), "FindObjectsOfTypeAll", 1);
+    if (!w.failed && (!manager_class || !field(a, manager_class, "_rings", 0x40))) { w.failed = true; w.what = "TrackLaneRingsManager._rings"; }
+    // Ring transforms and their index in the first manager listing them (Chroma: managers.FirstOrDefault).
+    static const size_t kRings = 1024;
+    static void* ring_transform[kRings]; static int32_t ring_index[kRings]; size_t rings = 0;
+    void* managers = w.failed ? NULL : w.find_all(manager_class);
+    const uintptr_t manager_count = managers ? a.array_length(managers) : 0;
+    for (uintptr_t k = 0; k < manager_count && !w.failed; ++k) {
+        void* manager = component_at(managers, k);
+        void* list = manager ? *(void**)((char*)manager + 0x40) : NULL;   // TrackLaneRing[]
+        const uintptr_t n = list ? a.array_length(list) : 0;
+        for (uintptr_t i = 0; i < n && i < 0x7fffffff && rings < kRings && !w.failed; ++i) {
+            void* ring = component_at(list, i);
+            void* transform = ring ? w.call(get_transform, ring, NULL, "Component.get_transform") : NULL;
+            bool seen = false;
+            for (size_t r = 0; r < rings && !seen; ++r) seen = ring_transform[r] == transform;
+            if (transform && !seen) { ring_transform[rings] = transform; ring_index[rings] = (int32_t)i; ++rings; }
+        }
+    }
+    // Lights: a Component (its class resolves Component.get_transform) keys by its ring or its rounded world z.
+    void* component_classes[8]; bool is_component[8]; size_t classes = 0;
+    for (uint16_t k = 0; k < count && !w.failed; ++k) {
+        keys[k] = kPropNone;
+        void* light = lights[k]; void* klass = light ? a.object_get_class(light) : NULL;
+        if (!klass) continue;
+        size_t c = 0; while (c < classes && component_classes[c] != klass) ++c;
+        const bool known = c < classes;
+        const bool ok = known ? is_component[c] : a.class_get_method_from_name(klass, "get_transform", 0) == get_transform;
+        if (!known && classes < 8) { component_classes[classes] = klass; is_component[classes++] = ok; }
+        if (!ok) continue;
+        void* transform = w.call(get_transform, light, NULL, "Component.get_transform");
+        float position[3] = {0, 0, 0};
+        if (!transform || !w.value(w.call(get_position, transform, NULL, "Transform.get_position"), position)) break;
+        int32_t ring = -1;
+        for (void* t = transform; t && ring < 0 && !w.failed; t = w.call(get_parent, t, NULL, "Transform.get_parent"))
+            for (size_t r = 0; r < rings; ++r) if (ring_transform[r] == t) { ring = ring_index[r]; break; }
+        keys[k] = chroma_prop_key(position[2], ring);
+    }
+    if (w.failed) {
+        char line[224]; snprintf(line, sizeof(line), "[CHROMA ENV] propID groups unavailable: %s; events with _propID colour whole groups", w.what);
+        host.log(line); return false;
+    }
+    return true;
+}
 bool chroma_env_apply(const ChromaEnvHost& host, const ChromaChart& chart, bool left_handed) {
     if (!lookup_ready(host)) return false;
     Walk w(*host.api, *host.classes, host.log); Collected got;

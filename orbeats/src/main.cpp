@@ -30,7 +30,7 @@
 #include "additive_chroma_runtime.h"
 #include "orbeats_branding.h"
 
-#define PLUGIN_VERSION "v0.8095"
+#define PLUGIN_VERSION "v0.8096"
 __attribute__((used)) static const char kNativeMapsCapability[]="ORB_NATIVE_MAPS_V1 ORB_PRESENTATION_V1 ORB_MODES_V1 ORB_CHROMA_V1 ORB_CHROMA_V2 ORB_CHROMA_V3 ORB_CHROMA_V4 ORB_CHROMA_V5 ORB_CHROMA_V6 ORB_CHROMA_V7 ORB_CHROMA_V8 ORB_CHROMA_V9";
 // Diagnostic build identity stays in logs, not in player notifications.
 #ifdef VERBOSE_LOG

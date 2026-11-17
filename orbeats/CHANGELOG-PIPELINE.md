@@ -1,3 +1,20 @@
+## 0.5403-orb.15 — Chroma level 9: bombs, spawn effect, `_propID`, unreleased
+
+- With a plugin declaring `ORB_CHROMA_V9` (0.8096): bombs keep their colour
+  (V3 `bombNotes[].customData.color`, V2 `_notes` type 3 `_color`); notes and
+  bombs carry the spawn effect (V3 `spawnEffect`, V2 `_disableSpawnEffect`,
+  inverted; booleans only); V2 light events (types 0–4) carry `_propID` (an
+  int or a list of ints 0–65535, at most 1024; it wins over `_lightID`, as in
+  Chroma). `_propID` on other event types is accepted and not written; arcs
+  and chains still refuse the spawn keys.
+- Such sidecars are `BSDACHR7`: every note record gets a flags byte (1 colour,
+  2 spawn effect, 4 its value; the colour follows only with 1), bombs are kind
+  3 with colour type 255, and an event with the propID flag (2048) carries
+  `u16 n` + n group numbers after its lights. Every event of a type with
+  `_propID` keeps a record (pairing, as for `lightID`); a type mixing
+  `_lightID` and `_propID` colours whole groups. Maps without these keys keep
+  their bytes.
+
 ## 0.5403-orb.14 — Chroma: inert `spin` and `rawEnvironment`, unreleased
 
 - `spin` in an event's customData is accepted at every Chroma level and never
