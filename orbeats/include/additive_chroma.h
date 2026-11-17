@@ -287,6 +287,12 @@ inline ChromaDecode chroma_decode(const unsigned char* bytes, size_t size, const
     out.env_count = counts[5]; out.env_id_bytes = counts[6]; out.table_pairs = counts[7];
     return ChromaLoaded;
 }
+// Left-handed play: the game mirrors the beatmap data before spawning (2.04 NoteData/SliderData.Mirror:
+// x = 3 - x, colour A <-> B, bombs stay None; ObstacleData.Mirror: x = 4 - width - x; 4 lines). Records keep the
+// map's own positions, so the live key is mirrored back before a lookup (Chroma keeps colours on the data itself).
+inline int chroma_map_note_x(int x, bool left_handed) { return left_handed ? 3 - x : x; }
+inline int chroma_map_color(int color_type, bool left_handed) { return left_handed && (color_type == 0 || color_type == 1) ? 1 - color_type : color_type; }
+inline int chroma_map_wall_x(int x, int width, bool left_handed) { return left_handed ? 4 - width - x : x; }
 inline bool chroma_near(float a, float b) { float d = a - b; return d >= -kChromaTimeTolerance && d <= kChromaTimeTolerance; }
 inline const ChromaEvent* chroma_find_event(const ChromaChart& chart, uint8_t type, uint32_t index) {
     size_t low = 0, high = chart.event_count;

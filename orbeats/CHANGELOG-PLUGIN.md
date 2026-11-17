@@ -1,3 +1,14 @@
+## 0.8098 — Chroma object colours for left-handed players (not verified on PS4)
+
+- Hardware run of 0.8096 (BeatSaver 12ad1 "Colors", left-handed): only 3 of
+  189 bright Chroma notes showed. In left-handed play the game mirrors the
+  beatmap data before spawning (`NoteData`/`SliderData.Mirror`: x = 3 − x,
+  colour A ↔ B; `ObstacleData.Mirror`: x = 4 − width − x), while records keep
+  the map's positions, so most notes found no record or a neighbour's. Notes,
+  arcs, bombs, walls and the spawn-effect lookup now mirror the live key back
+  first (stage 5c1 had mirrored only the environment). Pure helpers
+  `chroma_map_note_x/_color/_wall_x` in `additive_chroma.h`, native test.
+
 ## 0.8097 — Chroma bomb colours on NoteController.Init (not verified on PS4)
 
 - Hardware run of 0.8096 (BeatSaver 30277): bombs stayed black (`painted 0`,

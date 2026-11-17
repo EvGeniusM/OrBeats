@@ -567,8 +567,19 @@ static void spawn_effect() {
         assert(chroma_hide_spawn(hides, kNoteSpawn | kNoteColor) == true);     // spawnEffect false: hidden
     }
 }
+// ── left-handed: the game mirrors the beatmap data (NoteData/SliderData/ObstacleData.Mirror, 4 lines) ──
+static void left_handed() {
+    assert(chroma_map_note_x(0, false) == 0 && chroma_map_note_x(0, true) == 3 && chroma_map_note_x(2, true) == 1);
+    assert(chroma_map_color(0, true) == 1 && chroma_map_color(1, true) == 0 && chroma_map_color(-1, true) == -1 && chroma_map_color(1, false) == 1);
+    assert(chroma_map_wall_x(0, 1, true) == 3 && chroma_map_wall_x(-1, 2, true) == 3 && chroma_map_wall_x(1, 2, true) == 1 && chroma_map_wall_x(1, 2, false) == 1);
+    for (int x = -2; x < 6; ++x) { assert(chroma_map_note_x(chroma_map_note_x(x, true), true) == x); assert(chroma_map_wall_x(chroma_map_wall_x(x, 3, true), 3, true) == x); }
+    // The mirrored live note finds the map's record (x 1, colour A) from what the game shows (x 2, colour B).
+    ChromaChart c; assert(decode(seal(good()), c) == ChromaLoaded);
+    assert(chroma_claim_note(c, 1.0f, chroma_map_note_x(2, true), 0, chroma_map_color(1, true), 0)->rgba[0] == 0.1f);
+    chroma_free(c, released);
+}
 int main(int argc, char** argv) {
-    accepts(); refuses(); v2(); v3(); v4(); v5(); v6(); v7(); bombs_set(); spawn_effect(); assert(live == 0);
+    accepts(); refuses(); v2(); v3(); v4(); v5(); v6(); v7(); bombs_set(); spawn_effect(); left_handed(); assert(live == 0);
     if (argc > 1) reference(argv[1]);
     if (argc > 2) reference_v2(argv[2]);
     if (argc > 3) reference_v3(argv[3]);

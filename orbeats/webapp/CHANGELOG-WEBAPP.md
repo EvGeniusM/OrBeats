@@ -1,3 +1,8 @@
+## 0.7.40-orb.17 — bundled plugin 0.8098, unreleased
+
+- The in-game toast preview shows the bundled plugin version 0.8098 (Chroma
+  note, arc, bomb and wall colours for left-handed players).
+
 ## 0.7.40-orb.16 — bundled plugin 0.8097, unreleased
 
 - The in-game toast preview shows the bundled plugin version 0.8097 (Chroma

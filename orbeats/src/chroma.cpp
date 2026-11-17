@@ -514,7 +514,8 @@ static void note_hook(void* self, void* controller, const void* method) {
         static const FieldSpec fields[] = {{"<time>k__BackingField", 0x10}, {"<colorType>k__BackingField", 0x30},
             {"<lineIndex>k__BackingField", 0x40}, {"<noteLineLayer>k__BackingField", 0x44}};
         if (data && confirm(g_note_data_class, g_api->object_get_class(data), "NoteData", fields, 4))
-            record = chroma_claim_note(g_session.chart, peek<float>(data, 0x10), peek<int32_t>(data, 0x40), peek<int32_t>(data, 0x44), peek<int32_t>(data, 0x30), 0);
+            record = chroma_claim_note(g_session.chart, peek<float>(data, 0x10), chroma_map_note_x(peek<int32_t>(data, 0x40), g_left_handed),
+                                       peek<int32_t>(data, 0x44), chroma_map_color(peek<int32_t>(data, 0x30), g_left_handed), 0);
     }
     if (record && !chroma_note_has_color(*record)) record = NULL;   // v7: a spawn-effect record only
     // Both saber colours: whichever the game picks for this note is ours.
@@ -526,7 +527,8 @@ static void slider_hook(void* self, int32_t length_type, void* data, const void*
     static const FieldSpec fields[] = {{"<time>k__BackingField", 0x10}, {"<colorType>k__BackingField", 0x28},
         {"<headLineIndex>k__BackingField", 0x38}, {"<headLineLayer>k__BackingField", 0x3c}};
     if (g_session.active && g_session.chart.note_count && data && confirm(g_slider_data_class, g_api->object_get_class(data), "SliderData", fields, 4))
-        record = chroma_claim_note(g_session.chart, peek<float>(data, 0x10), peek<int32_t>(data, 0x38), peek<int32_t>(data, 0x3c), peek<int32_t>(data, 0x28), 1);
+        record = chroma_claim_note(g_session.chart, peek<float>(data, 0x10), chroma_map_note_x(peek<int32_t>(data, 0x38), g_left_handed),
+                                   peek<int32_t>(data, 0x3c), chroma_map_color(peek<int32_t>(data, 0x28), g_left_handed), 1);
     SchemeOverride colour(record ? scheme_of(self, g_slider_cache, 0x58) : NULL, kSaberColors, 2, record ? record->rgba : NULL);
     Detour_Stub(&g_detours[kSlider], void (*)(void*, int32_t, void*, const void*, float, float, const void*), self, length_type, data, spawn, scale, random, method);
 }
@@ -535,7 +537,7 @@ static void wall_hook(void* self, void* data, const void* spawn, const void* met
     static const FieldSpec fields[] = {{"<time>k__BackingField", 0x10}, {"<lineIndex>k__BackingField", 0x2c}, {"<lineLayer>k__BackingField", 0x30},
         {"<duration>k__BackingField", 0x34}, {"<width>k__BackingField", 0x38}, {"<height>k__BackingField", 0x3c}};
     if (g_session.active && g_session.chart.wall_count && data && confirm(g_obstacle_data_class, g_api->object_get_class(data), "ObstacleData", fields, 6))
-        record = chroma_claim_wall(g_session.chart, peek<float>(data, 0x10), peek<int32_t>(data, 0x2c), peek<int32_t>(data, 0x30),
+        record = chroma_claim_wall(g_session.chart, peek<float>(data, 0x10), chroma_map_wall_x(peek<int32_t>(data, 0x2c), peek<int32_t>(data, 0x38), g_left_handed), peek<int32_t>(data, 0x30),
                                   peek<int32_t>(data, 0x38), peek<int32_t>(data, 0x3c), peek<float>(data, 0x34));
     SchemeOverride colour(record ? scheme_of(self, g_wall_cache, 0x60) : NULL, kObstacleColor, 1, record ? record->rgba : NULL);
     Detour_Stub(&g_detours[kWall], void (*)(void*, void*, const void*, const void*), self, data, spawn, method);
@@ -557,8 +559,8 @@ static void bomb_init_hook(void* self, void* data, const void* spawn, float end_
         static const FieldSpec fields[] = {{"<time>k__BackingField", 0x10}, {"<colorType>k__BackingField", 0x30},
             {"<lineIndex>k__BackingField", 0x40}, {"<noteLineLayer>k__BackingField", 0x44}};
         if (confirm(g_note_data_class, g_api->object_get_class(data), "NoteData", fields, 4) && peek<int32_t>(data, 0x30) == -1)   // ColorType.None
-            record = chroma_claim_note(g_session.chart, peek<float>(data, 0x10), peek<int32_t>(data, 0x40), peek<int32_t>(data, 0x44),
-                                       kChromaBombColorType, kChromaBombKind);
+            record = chroma_claim_note(g_session.chart, peek<float>(data, 0x10), chroma_map_note_x(peek<int32_t>(data, 0x40), g_left_handed),
+                                       peek<int32_t>(data, 0x44), kChromaBombColorType, kChromaBombKind);
     }
     if (!record && !g_bombs.count) return;
     static const FieldSpec bomb_fields[] = {{"_cuttableBySaber", 0x88}};
@@ -594,9 +596,9 @@ static void spawn_jump_hook(void* self, void* note, const void* method) {
         if (confirm(g_spawner_class, g_api->object_get_class(self), "BeatEffectSpawner", spawner_fields, 1) &&
             (init = peek<void*>(self, 0x50)) && confirm(g_spawn_data_class, g_api->object_get_class(init), "InitData", init_fields, 1) &&
             data && confirm(g_note_data_class, g_api->object_get_class(data), "NoteData", data_fields, 4)) {
-            const int32_t color = peek<int32_t>(data, 0x30);
+            const int32_t color = chroma_map_color(peek<int32_t>(data, 0x30), g_left_handed);
             if (color == -1 || color == 0 || color == 1)
-                record = chroma_find_note(g_session.chart, peek<float>(data, 0x10), peek<int32_t>(data, 0x40), peek<int32_t>(data, 0x44),
+                record = chroma_find_note(g_session.chart, peek<float>(data, 0x10), chroma_map_note_x(peek<int32_t>(data, 0x40), g_left_handed), peek<int32_t>(data, 0x44),
                                           color == -1 ? kChromaBombColorType : color, color == -1 ? kChromaBombKind : 0);
         } else ++g_sstats.layout;
     }
