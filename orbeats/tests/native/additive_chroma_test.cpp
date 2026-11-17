@@ -364,9 +364,50 @@ static void v4() {
     assert(decode(seal(env_chart("E", 1, zero_copies), '4'), z) == ChromaInvalid && zeroed(z));
     assert(decode(seal(env_chart("E", 1, many_copies), '4'), z) == ChromaInvalid && zeroed(z));
     Bytes cut = env_chart("E", 1, many_copies); cut.pop_back(); assert(decode(seal(cut, '4'), z) == ChromaInvalid);   // count missing
-    Bytes five = file; five[7] = '5'; assert(decode(five, z) == ChromaInvalid);
+    Bytes five = file; five[7] = '5'; assert(decode(five, z) == ChromaInvalid);   // v5 needs the component byte
+    Bytes six = file; six[7] = '6'; assert(decode(six, z) == ChromaInvalid);
     for (int k = 0; k < 7; ++k) { calls = 0; fail_at = k; assert(decode(file, z) == ChromaInvalid && zeroed(z) && live == 0); }
     fail_at = -1;
+}
+// BSDACHR5 (stage 5c3): a component byte after fields (and copies); its floats after the vectors.
+static void components(Bytes& p) {
+    u8(p, kEnvContains); u16(p, 4); { const char* tube = "Tube"; p.insert(p.end(), tube, tube + 4); } u8(p, kEnvScale); u8(p, kEnvTubeAlpha | kEnvTubeFog);
+    real(p, 2); real(p, 1); real(p, 2); real(p, 0.5f); real(p, 3);                         // scale, then alpha and fog multiplier
+    u8(p, kEnvExact); u16(p, 1); p.push_back('f'); u8(p, 0); u8(p, kEnvFogAttenuation | kEnvFogHeight); real(p, 0.01f); real(p, -40);
+    u8(p, kEnvExact); u16(p, 1); p.push_back('d'); u8(p, kEnvDuplicate); u8(p, 3); u8(p, 0);   // copies only, no components
+}
+static void nothing(Bytes& p) { u8(p, kEnvExact); u16(p, 1); p.push_back('x'); u8(p, 0); u8(p, 0); }
+static void bad_ext(Bytes& p) { u8(p, kEnvExact); u16(p, 1); p.push_back('x'); u8(p, 0); u8(p, 64); }
+static void big_fog(Bytes& p) { u8(p, kEnvExact); u16(p, 1); p.push_back('x'); u8(p, 0); u8(p, kEnvFogOffset); real(p, 200000.0f); }
+static void v5() {
+    ChromaChart c; Bytes file = seal(env_chart("FitBeatEnvironment", 3, components), '5');
+    assert(decode(file, c) == ChromaLoaded && c.env_count == 3);
+    const ChromaEnvEntry& t = c.env[0];
+    assert(t.fields == kEnvScale && t.ext == kEnvTube && t.scale[0] == 2 && t.tube[0] == 0.5f && t.tube[1] == 3 && !t.fog[0]);
+    const ChromaEnvEntry& f = c.env[1];
+    assert(!f.fields && f.ext == (kEnvFogAttenuation | kEnvFogHeight) && f.fog[0] == 0.01f && f.fog[3] == -40 && !f.fog[1] && !f.fog[2]);
+    assert(c.env[2].fields == kEnvDuplicate && c.env[2].duplicate == 3 && !c.env[2].ext);
+    chroma_free(c, released); assert(live == 0);
+    assert(decode(seal(env_chart("KDAEnvironment", 3, three), '4'), c) == ChromaLoaded && !c.env[0].ext); chroma_free(c, released);   // v4: no byte
+    ChromaChart z;
+    assert(decode(seal(env_chart("E", 1, nothing), '5'), z) == ChromaInvalid && zeroed(z));
+    assert(decode(seal(env_chart("E", 1, bad_ext), '5'), z) == ChromaInvalid && zeroed(z));
+    assert(decode(seal(env_chart("E", 1, big_fog), '5'), z) == ChromaInvalid && zeroed(z));
+    assert(decode(seal(env_chart("FitBeatEnvironment", 3, components), '4'), z) == ChromaInvalid);   // a v4 reader sees other bytes
+    Bytes cut = env_chart("FitBeatEnvironment", 3, components); cut.pop_back(); assert(decode(seal(cut, '5'), z) == ChromaInvalid);
+    for (int k = 0; k < 7; ++k) { calls = 0; fail_at = k; assert(decode(file, z) == ChromaInvalid && zeroed(z) && live == 0); }
+    fail_at = -1;
+}
+// The level-7 reference written by tests/chroma_reference.py::reference_sidecar_v5.
+static void reference_v5(const char* path) {
+    FILE* fp = fopen(path, "rb"); assert(fp); Bytes file(1 << 16); size_t n = fread(file.data(), 1, file.size(), fp); fclose(fp); assert(n && n < file.size()); file.resize(n);
+    ChromaChart c; assert(decode(file, c, 0, 4) == ChromaLoaded && !strcmp(c.env_name, "FitBeatEnvironment") && c.env_count == 2 && !c.event_count);
+    const ChromaEnvEntry& f = c.env[0];
+    assert(f.method == kEnvRegex && f.fields == (kEnvHasActive | kEnvActive) && f.ext == (kEnvFogAttenuation | kEnvFogStartY | kEnvFogHeight));
+    assert(f.fog[0] == 0.0005f && f.fog[2] == -100 && f.fog[3] == 50 && !f.fog[1]);
+    const ChromaEnvEntry& t = c.env[1];
+    assert(t.method == kEnvContains && !t.fields && t.ext == kEnvTube && t.tube[0] == 0.25f && t.tube[1] == 2);
+    chroma_free(c, released);
 }
 // The level-5 reference written by tests/chroma_reference.py::reference_sidecar_v4.
 static void reference_v4(const char* path) {
@@ -379,11 +420,12 @@ static void reference_v4(const char* path) {
     chroma_free(c, released);
 }
 int main(int argc, char** argv) {
-    accepts(); refuses(); v2(); v3(); v4(); assert(live == 0);
+    accepts(); refuses(); v2(); v3(); v4(); v5(); assert(live == 0);
     if (argc > 1) reference(argv[1]);
     if (argc > 2) reference_v2(argv[2]);
     if (argc > 3) reference_v3(argv[3]);
     if (argc > 4) reference_v4(argv[4]);
+    if (argc > 5) reference_v5(argv[5]);
     puts("chroma sidecar decoder ok");
     return 0;
 }

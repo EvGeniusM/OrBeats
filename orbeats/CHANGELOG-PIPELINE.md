@@ -1,3 +1,19 @@
+## 0.5403-orb.12 — Chroma level 7: TubeBloom and BloomFog components, unreleased
+
+- With a plugin declaring `ORB_CHROMA_V7` (0.8094), V3 environment entries may
+  carry `components.TubeBloomPrePassLight` (`colorAlphaMultiplier`,
+  `bloomFogIntensityMultiplier`) and `components.BloomFogEnvironment`
+  (`attenuation`, `offset`, `startY`, `height`). Values are finite numbers
+  within ±100000; null leaves the component unchanged; other component keys
+  stay unsupported.
+- `track` on an entry or a component is accepted at level 7 as a no-op: only
+  custom events animate a track, and `customEvents` still block the chart.
+- Such sidecars are written as `BSDACHR5`: each entry gets a component byte
+  after its fields (and copy count), the floats after its vectors; an entry may
+  change components only. Older plugins never get it (level gate 7).
+- Opens BeatSaver 3b4ab, 3f50d, 3eb99, 376a6 (FitBeat fog) once the plugin is on
+  the console.
+
 ## 0.5403-orb.11 — upstream 0.1.23 merged, unreleased
 
 Fork versions are now `<upstream base>-orb.<n>`, so they no longer take the

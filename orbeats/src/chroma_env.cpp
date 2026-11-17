@@ -26,6 +26,7 @@ struct Methods {
     const void *set_active, *set_scale, *set_local_position, *set_position, *set_local_euler, *set_euler;   // apply only
     const void *clone, *active_in_hierarchy, *destroy, *register_light;                                     // apply only (5b)
     const void *get_local_position, *get_local_rotation, *get_local_scale, *component_transform;           // apply only (5c2)
+    const void *clone_single, *mark_dirty, *set_fog_intensity, *update_fog;                                  // apply only (5c3)
 };
 struct Mark { void* object; unsigned flags; };
 // Shell sort by address and binary search: no libc qsort/bsearch imports.
@@ -59,9 +60,12 @@ struct Walk {
     bool with_components;
     ChromaEnvOffsets* offsets;   // 5c2: rings and boxes movable (hooks in, classes and methods checked)
     void *ring_class, *box_class;
+    void *tube_class, *fog_class, *fog_params_field, *fog_default_field, *fog_transition_field;   // 5c3; fields: FieldInfo
+    bool components_ok;
     Walk(const Api& api, const PaletteApis& classes, void (*l)(const char*))
         : a(api), c(classes), log(l), failed(false), what(""), marks(NULL), mark_count(0), mono_type(NULL), light_manager(NULL), with_components(false),
-          offsets(NULL), ring_class(NULL), box_class(NULL) { memset(&m, 0, sizeof(m)); }
+          offsets(NULL), ring_class(NULL), box_class(NULL), tube_class(NULL), fog_class(NULL), fog_params_field(NULL), fog_default_field(NULL),
+          fog_transition_field(NULL), components_ok(false) { memset(&m, 0, sizeof(m)); }
     ~Walk() { free(marks); }
 
     void* call(const void* method, void* object, void** args, const char* label) {
@@ -215,6 +219,22 @@ static bool collect(Walk& w, Collected& out, bool apply) {
         m.get_local_scale = tr_class ? a.class_get_method_from_name(tr_class, "get_localScale", 0) : NULL;
         m.component_transform = tr_class ? a.class_get_method_from_name(tr_class, "get_transform", 0) : NULL;   // Component.get_transform
         w.ring_class = palette_class(a, c, "", "TrackLaneRing"); w.box_class = palette_class(a, c, "", "ParametricBoxController");
+        // 5c3 (optional): TubeBloomPrePassLight and BloomFogEnvironment values; checked as a whole below.
+        w.tube_class = palette_class(a, c, "", "TubeBloomPrePassLight"); w.fog_class = palette_class(a, c, "", "BloomFogEnvironment");
+        void* fog_so = palette_class(a, c, "", "BloomFogSO"); void* fog_params = palette_class(a, c, "", "BloomFogEnvironmentParams");
+        m.clone_single = object_class ? a.class_get_method_from_name(object_class, "Internal_CloneSingle", 1) : NULL;
+        m.mark_dirty = w.tube_class ? a.class_get_method_from_name(w.tube_class, "MarkDirty", 0) : NULL;
+        m.set_fog_intensity = w.tube_class ? a.class_get_method_from_name(w.tube_class, "set_bloomFogIntensityMultiplier", 1) : NULL;
+        m.update_fog = fog_so ? a.class_get_method_from_name(fog_so, "UpdateShaderParams", 0) : NULL;
+        w.fog_params_field = w.fog_class ? field(a, w.fog_class, "_fogParams", 0x28) : NULL;
+        w.fog_default_field = fog_so ? field(a, fog_so, "_defaultFogParams", 0x28) : NULL;
+        w.fog_transition_field = fog_so ? field(a, fog_so, "_transitionFogParams", 0x30) : NULL;
+        w.components_ok = w.tube_class && w.fog_class && fog_params && m.clone_single && m.mark_dirty && m.set_fog_intensity && m.update_fog &&
+            w.fog_params_field && w.fog_default_field && w.fog_transition_field && w.mono_type && m.components &&
+            field(a, w.tube_class, "_colorAlphaMultiplier", 0x60) && field(a, w.tube_class, "_parametricBoxControllerOnceParInitialized", 0xEA) &&
+            field(a, w.tube_class, "_bakedGlowOnceParInitialized", 0xEB) && field(a, w.fog_class, "_bloomFog", 0x20) &&
+            field(a, fog_params, "attenuation", 0x18) && field(a, fog_params, "offset", 0x1C) && field(a, fog_params, "heightFogStartY", 0x20) &&
+            field(a, fog_params, "heightFogHeight", 0x24);
     }
     char line[kEnvMaxPath + 160];
     if (w.failed) { snprintf(line, sizeof(line), "[CHROMA ENV] method %s not found; environment unchanged", w.what); log(line); return false; }
@@ -338,7 +358,7 @@ namespace {
 static ChromaRegex g_entry_regex, g_background_regex;
 static void* component_at(void* array, uintptr_t i) { return *(void**)((char*)array + 0x20 + i * 8); }
 struct ApplyStats { unsigned entries, applied, not_found, objects, active, scale, position, rotation, skipped, background,
-                    copies, copied, lights, refused, refusal_lines, rings, boxes, parts_full; bool mirror; };
+                    copies, copied, lights, refused, refusal_lines, rings, boxes, parts_full, tubes, fogs, components_refused; bool mirror; };
 // -- 5c2 rings and boxes --
 // Compiled code of a one-argument method, its MethodInfo name checked (methodPointer 0x0, name 0x18, metadata v31).
 static bool compiled(const Api& a, void* klass, const char* name, void*& code, const void*& info) {
@@ -415,6 +435,7 @@ static void place_parts(Walk& w, void* object, uint8_t fields, ApplyStats& s) {
         ++s.boxes;
     }
 }
+static void apply_components(Walk& w, void* object, const ChromaEnvEntry& e, ApplyStats& s);
 // One entry on one object; returns false when a managed call threw.
 static bool apply_one(Walk& w, const ChromaEnvEntry& e, const ChromaEnvLines::Ref& ref, ApplyStats& s) {
     const Methods& m = w.m;
@@ -436,7 +457,47 @@ static bool apply_one(Walk& w, const ChromaEnvEntry& e, const ChromaEnvLines::Re
     else if (fields & kEnvRotation) { ORB_ENV_VALUE(e.rotation, true); w.call(m.set_euler, ref.transform, args, "Transform.set_eulerAngles"); ++s.rotation; }
     #undef ORB_ENV_VALUE
     if (w.offsets && !w.failed) place_parts(w, ref.object, fields, s);
+    if (e.ext && !w.failed) apply_components(w, ref.object, e, s);
     return !w.failed;
+}
+// -- 5c3 components --
+// Chroma ComponentCustomizer on every component of the object's subtree (inactive included, like
+// its GetAllComponents): TubeBloomLightCustomizer and BloomFogCustomizer. Chroma gives every
+// BloomFogEnvironment its own params copy (BloomFogParamsInstantiator); here the copy is made when
+// a value is written, and BloomFogSO is moved to it when it showed the old params.
+static void apply_components(Walk& w, void* object, const ChromaEnvEntry& e, ApplyStats& s) {
+    const Api& a = w.a; const Methods& m = w.m;
+    if (!e.ext) return;
+    if (!w.components_ok) { ++s.components_refused; return; }
+    void* list = w.behaviours(object, true);
+    if (w.failed || !list) return;
+    for (uintptr_t i = 0, n = a.array_length(list); i < n && !w.failed; ++i) {
+        void* part = component_at(list, i); void* klass = part ? a.object_get_class(part) : NULL;
+        if (klass == w.tube_class && (e.ext & kEnvTube)) {
+            if (e.ext & kEnvTubeAlpha) {
+                at<float>(part, 0x60) = e.tube[0]; at<uint8_t>(part, 0xEA) = 0; at<uint8_t>(part, 0xEB) = 0;
+                w.call(m.mark_dirty, part, NULL, "TubeBloomPrePassLight.MarkDirty");
+            }
+            if (e.ext & kEnvTubeFog) { float v = e.tube[1]; void* args[1] = {&v}; w.call(m.set_fog_intensity, part, args, "TubeBloomPrePassLight.set_bloomFogIntensityMultiplier"); }
+            ++s.tubes;
+        } else if (klass == w.fog_class && (e.ext & kEnvFog)) {
+            void* old = at<void*>(part, 0x28);
+            if (!old) continue;
+            void* args[1] = {old};
+            void* copy = w.call(m.clone_single, NULL, args, "Object.Internal_CloneSingle");
+            if (!copy || w.failed) return;
+            float* values = (float*)((char*)copy + 0x18);   // attenuation, offset, heightFogStartY, heightFogHeight
+            for (int k = 0; k < 4; ++k) if (e.ext & (kEnvFogAttenuation << k)) values[k] = e.fog[k];
+            a.field_set_value(part, w.fog_params_field, copy);   // the object itself for a reference field
+            void* so = at<void*>(part, 0x20);
+            if (so) {
+                if (at<void*>(so, 0x28) == old) a.field_set_value(so, w.fog_default_field, copy);
+                if (at<void*>(so, 0x30) == old) a.field_set_value(so, w.fog_transition_field, copy);
+                w.call(m.update_fog, so, NULL, "BloomFogSO.UpdateShaderParams");
+            }
+            ++s.fogs;
+        }
+    }
 }
 // -- 5b copies --
 static void refuse_copy(Walk& w, ApplyStats& s, const char* id, const char* why) {
@@ -597,9 +658,10 @@ bool chroma_env_apply(const ChromaEnvHost& host, const ChromaChart& chart, bool 
     }
     snprintf(line, sizeof(line), "[CHROMA ENV] %s: %u of %u entries applied to %u objects (active %u, scale %u, position %u, rotation %u%s); "
              "found nothing %u; ring/box parts skipped %u; rings placed %u, boxes placed %u (table full %u); GradientBackground off %u; "
-             "duplicated %u copies of %u objects (lights registered %u), duplicate refused %u", got.scenes, s.applied, chart.env_count, s.objects,
-             s.active, s.scale, s.position, s.rotation, s.mirror ? ", left-handed mirror" : "", s.not_found, s.skipped, s.rings, s.boxes,
-             s.parts_full, s.background, s.copies, s.copied, s.lights, s.refused);
+             "duplicated %u copies of %u objects (lights registered %u), duplicate refused %u; TubeBloom %u, BloomFog %u, components refused %u",
+             got.scenes, s.applied, chart.env_count, s.objects, s.active, s.scale, s.position, s.rotation, s.mirror ? ", left-handed mirror" : "",
+             s.not_found, s.skipped, s.rings, s.boxes, s.parts_full, s.background, s.copies, s.copied, s.lights, s.refused, s.tubes, s.fogs,
+             s.components_refused);
     host.log(line);
     return true;
 }

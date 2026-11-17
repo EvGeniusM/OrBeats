@@ -79,3 +79,19 @@ def reference_sidecar_v4() -> bytes:
     ]}}, level=5)
     chart = dict(mode=0, difficulty=4, notes=[], walls=[], events=[], environment=dict(name="BigMirrorEnvironment", entries=entries))
     return additive_chroma.encode(LEVEL_ID, [chart])
+
+
+def reference_sidecar_v5() -> bytes:
+    """Level 7: FitBeatEnvironment, Standard/ExpertPlus. Entry 1 (Regex "Environment$") switches the
+    object on and sets BloomFogEnvironment attenuation 0.0005, startY -100, height 50 (its `track`
+    is a no-op); entry 2 (Contains "NeonTube") only sets TubeBloomPrePassLight colorAlphaMultiplier
+    0.25 and bloomFogIntensityMultiplier 2."""
+    c = additive_chroma
+    entries = c.environment({"version": "3.3.0", "customData": {"environment": [
+        {"id": "Environment$", "lookupMethod": "Regex", "active": True,
+         "components": {"BloomFogEnvironment": {"attenuation": 0.0005, "startY": -100, "height": 50, "track": "fog"}}},
+        {"id": "NeonTube", "lookupMethod": "Contains",
+         "components": {"TubeBloomPrePassLight": {"colorAlphaMultiplier": 0.25, "bloomFogIntensityMultiplier": 2}}},
+    ]}}, level=7)
+    chart = dict(mode=0, difficulty=4, notes=[], walls=[], events=[], environment=dict(name="FitBeatEnvironment", entries=entries))
+    return additive_chroma.encode(LEVEL_ID, [chart])

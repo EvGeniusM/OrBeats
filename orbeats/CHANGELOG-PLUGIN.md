@@ -1,4 +1,4 @@
-## 0.8094 — Chroma environment: left-handed mirror, rings and boxes keep their placement (not verified on PS4)
+## 0.8094 — Chroma environment: left-handed mirror, rings and boxes, TubeBloom and fog (not verified on PS4)
 
 - Stage 5c1. In left-handed mode Chroma mirrors every environment transform of
   a map; 0.8088–0.8093 applied them unmirrored. Now, when the level's
@@ -23,6 +23,17 @@
   a mismatch keeps the 0.8093 behaviour (`ring/box parts skipped`).
 - Log: `ring/box placement armed` at start; `rings placed`, `boxes placed`
   (`table full`) in the `[CHROMA ENV]` summary.
+- Stage 5c3, declares `ORB_CHROMA_V7` and reads `BSDACHR5` (a component byte
+  per environment entry). On every component of the found object's subtree:
+  `TubeBloomPrePassLight` gets `_colorAlphaMultiplier` (both
+  `…OnceParInitialized` flags cleared, `MarkDirty()`) and
+  `set_bloomFogIntensityMultiplier`; `BloomFogEnvironment` gets a copy of its
+  `_fogParams` (`Object.Internal_CloneSingle`), the values are written into the
+  copy, `BloomFogSO` is moved to it where it showed the old params, then
+  `UpdateShaderParams()`. The game's params asset is never written. All at the
+  environment apply; any class, field or method that differs refuses the
+  components (`components refused` in the summary) and nothing else.
+- Log: `TubeBloom <n>, BloomFog <n>, components refused <n>` in the summary.
 
 ## 0.8093 — Chroma lightID: colours of single lights (not verified on PS4)
 

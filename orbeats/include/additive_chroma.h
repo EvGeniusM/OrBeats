@@ -1,6 +1,7 @@
 // Bounded Chroma sidecar ("BSDACHR1" colours, "BSDACHR2" colours + ring and
 // laser parameters + light gradients, "BSDACHR3" = BSDACHR2 + a static
-// environment block per chart, "BSDACHR4" = BSDACHR3 + environment copies):
+// environment block per chart, "BSDACHR4" = BSDACHR3 + environment copies,
+// "BSDACHR5" = BSDACHR4 + TubeBloomPrePassLight/BloomFogEnvironment values):
 // explicit little-endian decode, no struct mapping,
 // whole-file validation before any chart is exposed. No SDK/game dependency so
 // the exact production decoder runs under host sanitizers.
@@ -42,7 +43,16 @@ enum ChromaEnvField { kEnvHasActive = 1, kEnvActive = 2, kEnvScale = 4, kEnvPosi
                       kEnvLocalRotation = 64, kEnvDuplicate = 128, kEnvFieldMask = 127 };
 // v4: kEnvDuplicate is followed by the copy count (Chroma "duplicate"), 1..kChromaMaxDuplicate.
 static const uint8_t kChromaMaxDuplicate = 100;
-struct ChromaEnvEntry { uint8_t method, fields, duplicate; uint16_t id_len; uint32_t id_at; float scale[3], position[3], local_position[3], rotation[3], local_rotation[3]; };
+// v5 (stage 5c3): every entry has a component byte after `fields` (and the copy count); its
+// floats follow the vectors in bit order. An entry may then change components only (fields 0).
+enum ChromaEnvExt { kEnvTubeAlpha = 1, kEnvTubeFog = 2, kEnvFogAttenuation = 4, kEnvFogOffset = 8, kEnvFogStartY = 16, kEnvFogHeight = 32,
+                    kEnvTube = 3, kEnvFog = 60, kEnvExtMask = 63 };
+struct ChromaEnvEntry {
+    uint8_t method, fields, duplicate, ext; uint16_t id_len; uint32_t id_at;
+    float scale[3], position[3], local_position[3], rotation[3], local_rotation[3];
+    float tube[2];   // TubeBloomPrePassLight colorAlphaMultiplier, bloomFogIntensityMultiplier
+    float fog[4];    // BloomFogEnvironment attenuation, offset, startY (heightFogStartY), height (heightFogHeight)
+};
 struct ChromaNote  { float time; float rgba[4]; uint8_t x, y, color_type, kind; uint8_t used; };   // used: claimed by a live spawn this level
 struct ChromaWall  { float time, duration; float rgba[4]; int8_t x, y; uint8_t w, h; uint8_t used; };   // x/y signed: decorative walls sit outside the lanes (x = -1, 4)
 struct ChromaChart {
@@ -93,10 +103,14 @@ inline bool chroma_walk_env(ChromaReader& r, ChromaChart* fill, uint32_t& entrie
         r.p += e.id_len; r.n -= e.id_len; id_total += e.id_len;
         e.fields = r.u8();
         const uint8_t mask = version >= 4 ? (uint8_t)(kEnvFieldMask | kEnvDuplicate) : (uint8_t)kEnvFieldMask;
-        if (!r.ok || !e.fields || (e.fields & ~mask) || ((e.fields & kEnvActive) && !(e.fields & kEnvHasActive))) return false;
+        if (!r.ok || (e.fields & ~mask) || ((e.fields & kEnvActive) && !(e.fields & kEnvHasActive))) return false;
         if (e.fields & kEnvDuplicate) { e.duplicate = r.u8(); if (!r.ok || !e.duplicate || e.duplicate > kChromaMaxDuplicate) return false; }
+        if (version >= 5) { e.ext = r.u8(); if (!r.ok || (e.ext & ~kEnvExtMask)) return false; }
+        if (!e.fields && !e.ext) return false;   // an entry changes something
         float* vectors[5] = {e.scale, e.position, e.local_position, e.rotation, e.local_rotation};
         for (int v = 0; v < 5; ++v) if (e.fields & (kEnvScale << v)) for (int k = 0; k < 3; ++k) vectors[v][k] = r.real(-kChromaMaxEnvValue, kChromaMaxEnvValue);
+        float* values[6] = {&e.tube[0], &e.tube[1], &e.fog[0], &e.fog[1], &e.fog[2], &e.fog[3]};
+        for (int v = 0; v < 6; ++v) if (e.ext & (1 << v)) *values[v] = r.real(-kChromaMaxEnvValue, kChromaMaxEnvValue);
         if (!r.ok) return false;
         if (fill) fill->env[i] = e;
     }
@@ -175,7 +189,7 @@ inline ChromaDecode chroma_decode(const unsigned char* bytes, size_t size, const
                                   ChromaChart& out, void* (*allocate)(size_t), void (*release)(void*)) {
     memset(&out, 0, sizeof(out));
     if (!bytes || !level_id || !allocate || !release || size < 20 || size > kChromaMaxBytes || memcmp(bytes, "BSDACHR", 7) ||
-        bytes[7] < '1' || bytes[7] > '4') return ChromaInvalid;
+        bytes[7] < '1' || bytes[7] > '5') return ChromaInvalid;
     const int version = bytes[7] - '0';
     ChromaReader r = {bytes + 8, size - 8, true};
     uint32_t length = r.u32(); uint64_t digest = r.u64();

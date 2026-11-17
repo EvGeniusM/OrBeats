@@ -11,7 +11,9 @@ declared ORB_CHROMA_V2 (`level=2`), `_lightGradient` only for ORB_CHROMA_V3
 only for ORB_CHROMA_V5 (`level=5`, stage 5b). `lightID`/`_lightID` is accepted
 at every level but written (as the light's index, through Chroma's table of the
 map's environment) only for ORB_CHROMA_V6 (`level=6`, stage 3b, light types
-0-4). Anything else a mapper
+0-4). `components.TubeBloomPrePassLight`/`BloomFogEnvironment` and a `track`
+that no custom event can animate need ORB_CHROMA_V7 (`level=7`, stage 5c3,
+"BSDACHR5"). Anything else a mapper
 stored in customData stays unsupported and is reported, never silently dropped.
 Binary layout: docs/plans/2026-11-12-chroma-stage3-native-colors-spec.md, section 4;
 the production reader is include/additive_chroma.h. All numbers little-endian.
@@ -34,6 +36,7 @@ MAGIC = b"BSDACHR1"
 MAGIC_V2 = b"BSDACHR2"
 MAGIC_V3 = b"BSDACHR3"
 MAGIC_V4 = b"BSDACHR4"
+MAGIC_V5 = b"BSDACHR5"
 # 16 MiB: 34aa3 KDA is 9.7 MiB (four identical 40k-event light shows).
 MAX_BYTES = 16 << 20
 LIMIT = 200_000
@@ -107,6 +110,18 @@ MAX_ENV_ENTRIES = 2048
 MAX_ENV_ID = 512
 MAX_ENV_NAME = 63
 MAX_ENV_VALUE = 100000.0
+# Level 7 (stage 5c3): component values, in the sidecar's bit order (plugin ChromaEnvExt).
+COMPONENT_FIELDS = {
+    "TubeBloomPrePassLight": ("colorAlphaMultiplier", "bloomFogIntensityMultiplier"),
+    "BloomFogEnvironment": ("attenuation", "offset", "startY", "height"),
+}
+ENV_EXT_BITS = {("TubeBloomPrePassLight", "colorAlphaMultiplier"): 1, ("TubeBloomPrePassLight", "bloomFogIntensityMultiplier"): 2,
+                ("BloomFogEnvironment", "attenuation"): 4, ("BloomFogEnvironment", "offset"): 8,
+                ("BloomFogEnvironment", "startY"): 16, ("BloomFogEnvironment", "height"): 32}
+ENV_EXT_ORDER = tuple(sorted(ENV_EXT_BITS, key=ENV_EXT_BITS.get))
+# Level 7 also accepts `track` on an entry or a component: it only puts objects on an
+# animation track; custom events (the only thing that animates one) are refused on
+# their own ("chart.customEvents"), so with a supported chart it changes nothing.
 NOTE_LINES_DISTANCE = 0.6  # V2 positions are in lane widths (Heck TransformData)
 # Top-level chart customData keys the importers already accept as cosmetic.
 COSMETIC_V3 = frozenset({"lighter", "time", "bookmarks", "bookmarksUseOfficialBpmEvents"})
@@ -211,6 +226,8 @@ def _environment_keys(value, legacy, level=4):
     allowed = ENV_KEYS_V2 if legacy else ENV_KEYS_V3
     if level >= 5:
         allowed = allowed | {("_" if legacy else "") + "duplicate"}
+    if level >= 7:
+        allowed = allowed | {("_" if legacy else "") + "track"}
     found = set()
     for entry in value if isinstance(value, list) else []:
         if not isinstance(entry, dict):
@@ -224,7 +241,9 @@ def _environment_keys(value, legacy, level=4):
             for name, body in components.items():
                 no_op = (name == NO_OP_COMPONENT[0] and isinstance(body, dict) and set(body) <= NO_OP_COMPONENT[1]
                          and all(v is None for v in body.values()))
-                if not no_op:
+                values = (level >= 7 and name in COMPONENT_FIELDS and isinstance(body, dict)
+                          and set(body) <= set(COMPONENT_FIELDS[name]) | {"track"})
+                if not no_op and not values:
                     found.add("environment.components." + str(name))
     return found
 
@@ -275,6 +294,18 @@ def environment(chart, level=4):
             if type(duplicate) is not int or not 1 <= duplicate <= MAX_DUPLICATE:
                 raise ValueError("invalid Chroma environment duplicate")
             record["duplicate"] = duplicate
+        values = {}
+        for name, body in (entry.get("components") or {}).items() if not legacy else ():
+            for key in COMPONENT_FIELDS.get(name, ()):
+                raw = body.get(key)
+                if raw is None:
+                    continue  # Chroma: an absent or null value leaves the component as it is
+                number = float(_number(raw, "Chroma " + name + "." + key))
+                if not abs(number) <= MAX_ENV_VALUE:
+                    raise ValueError("Chroma " + name + "." + key + " out of range")
+                values[name + "." + key] = number
+        if values:
+            record["components"] = values
         if len(record) == 2:
             continue  # nothing to change (e.g. only a no-op component)
         out.append(record)
@@ -636,10 +667,23 @@ def _environment_block(block, version=3):
                 raise ValueError("invalid Chroma environment duplicate")
             fields |= ENV_DUPLICATE
             copies = struct.pack("<B", count)
-        if not fields or set(e) - {"method", "id", "active", "duplicate", *ENV_FIELDS}:
+        ext, ext_values = 0, b""
+        components = e.get("components") or {}
+        if components:
+            if version < 5 or not isinstance(components, dict):
+                raise ValueError("Chroma environment components need a BSDACHR5 sidecar")
+            unknown = set(components) - {n + "." + k for n, k in ENV_EXT_ORDER}
+            if unknown:
+                raise ValueError("invalid Chroma environment component " + sorted(unknown)[0])
+            for name, key in ENV_EXT_ORDER:
+                if name + "." + key in components:
+                    ext |= ENV_EXT_BITS[(name, key)]
+                    ext_values += _real(components[name + "." + key], -MAX_ENV_VALUE, MAX_ENV_VALUE, "Chroma " + name + "." + key)
+        if not (fields or ext) or set(e) - {"method", "id", "active", "duplicate", "components", *ENV_FIELDS}:
             raise ValueError("invalid Chroma environment entry")
         raw = ident.encode("ascii")
-        out += struct.pack("<BH", method, len(raw)) + raw + struct.pack("<B", fields) + copies + values
+        out += struct.pack("<BH", method, len(raw)) + raw + struct.pack("<B", fields) + copies
+        out += (struct.pack("<B", ext) if version >= 5 else b"") + values + ext_values
     return bytes(out)
 
 
@@ -703,8 +747,10 @@ def encode(level_id, charts):
     if not isinstance(charts, list) or not 1 <= len(charts) <= MAX_CHARTS:
         raise ValueError("Chroma sidecar needs 1..25 charts")
     blocks = [c.get("environment") for c in charts]
-    copies = any("duplicate" in e for b in blocks if isinstance(b, dict) for e in b.get("entries") or [] if isinstance(e, dict))
-    version = 4 if copies else 3 if any(blocks) else 2 if _v2_needed(charts) else 1
+    entries = [e for b in blocks if isinstance(b, dict) for e in b.get("entries") or [] if isinstance(e, dict)]
+    copies = any("duplicate" in e for e in entries)
+    components = any(e.get("components") for e in entries)
+    version = 5 if components else 4 if copies else 3 if any(blocks) else 2 if _v2_needed(charts) else 1
     seen, body = set(), bytearray()
     ident = level_id.encode("ascii")
     body += struct.pack("<I", len(ident)) + ident + struct.pack("<I", len(charts))
@@ -716,7 +762,7 @@ def encode(level_id, charts):
             raise ValueError("duplicate Chroma chart")
         seen.add((mode, difficulty))
         body += bytes([mode, difficulty]) + _chart(item, version)
-    magic = {1: MAGIC, 2: MAGIC_V2, 3: MAGIC_V3, 4: MAGIC_V4}[version]
+    magic = {1: MAGIC, 2: MAGIC_V2, 3: MAGIC_V3, 4: MAGIC_V4, 5: MAGIC_V5}[version]
     data = magic + struct.pack("<IQ", len(body), checksum(body)) + bytes(body)
     if len(data) > MAX_BYTES:
         raise ValueError("Chroma sidecar exceeds 16 MiB")

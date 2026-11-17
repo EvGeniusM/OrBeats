@@ -238,8 +238,9 @@ def import_song(source, output, ffmpeg='ffmpeg', chroma=False):
     # chroma: False, or the Chroma level the active plugin declared (True = 1, the
     # 0.8080 interface): 1 = colours (ORB_CHROMA_V1), 2 = + rings/lasers (ORB_CHROMA_V2),
     # 3 = + light gradients (ORB_CHROMA_V3), 4 = + static environment (ORB_CHROMA_V4),
-    # 5 = + environment copies `duplicate` (ORB_CHROMA_V5), 6 = + per-light `lightID` (ORB_CHROMA_V6).
-    level = chroma if chroma in (2, 3, 4, 5, 6) else 1
+    # 5 = + environment copies `duplicate` (ORB_CHROMA_V5), 6 = + per-light `lightID` (ORB_CHROMA_V6),
+    # 7 = + TubeBloomPrePassLight/BloomFogEnvironment components (ORB_CHROMA_V7).
+    level = chroma if chroma in (2, 3, 4, 5, 6, 7) else 1
     chroma_ok = False
     if chroma:
         # A Chroma requirement is honored only when every installed chart uses

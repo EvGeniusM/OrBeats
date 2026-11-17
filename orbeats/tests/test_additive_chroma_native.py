@@ -34,12 +34,13 @@ def test_sidecar_decoder_accepts_reference_and_refuses_damage(tmp_path):
     sys.path[:0] = [str(ROOT / "orbeats/tools"), str(ROOT / "orbeats/tests")]
     module = pytest.importorskip("chroma_reference")
     path, path_v2, path_v3 = tmp_path / "reference-chroma.bin", tmp_path / "reference-chroma-v2.bin", tmp_path / "reference-chroma-v3.bin"
-    path_v4 = tmp_path / "reference-chroma-v4.bin"
+    path_v4, path_v5 = tmp_path / "reference-chroma-v4.bin", tmp_path / "reference-chroma-v5.bin"
     path.write_bytes(module.reference_sidecar())
     path_v2.write_bytes(module.reference_sidecar_v2())
     path_v3.write_bytes(module.reference_sidecar_v3())
     path_v4.write_bytes(module.reference_sidecar_v4())
-    assert b"decoder ok" in subprocess.run([str(binary), str(path), str(path_v2), str(path_v3), str(path_v4)], check=True, capture_output=True).stdout
+    path_v5.write_bytes(module.reference_sidecar_v5())
+    assert b"decoder ok" in subprocess.run([str(binary), str(path), str(path_v2), str(path_v3), str(path_v4), str(path_v5)], check=True, capture_output=True).stdout
 
 
 def test_light_context_order_and_time_keyed_event_lookup(tmp_path):
