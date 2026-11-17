@@ -71,11 +71,12 @@ struct Walk {
     bool lights_ok;                   // 5c4: their fields and the manager's methods check out
     const ChromaEnvLightHooks* hooks;
     void** pending; size_t pending_count;   // 5c4: copy lights to register after every entry
+    ChromaAnimTargets* anim;                // C1: objects of entries with tracks (offsets armed with anim_calls)
     Walk(const Api& api, const PaletteApis& classes, void (*l)(const char*))
         : a(api), c(classes), log(l), failed(false), what(""), marks(NULL), mark_count(0), mono_type(NULL), light_manager(NULL), with_components(false),
           offsets(NULL), ring_class(NULL), box_class(NULL), tube_class(NULL), fog_class(NULL), fog_params_field(NULL), fog_default_field(NULL),
           fog_transition_field(NULL), components_ok(false), light_type(NULL), lights_type(NULL), lights_ok(false), hooks(NULL), pending(NULL),
-          pending_count(0) { memset(&m, 0, sizeof(m)); }
+          pending_count(0), anim(NULL) { memset(&m, 0, sizeof(m)); }
     ~Walk() { free(marks); free(pending); }
 
     void* call(const void* method, void* object, void** args, const char* label) {
@@ -379,7 +380,7 @@ static ChromaRegex g_entry_regex, g_background_regex;
 static void* component_at(void* array, uintptr_t i) { return *(void**)((char*)array + 0x20 + i * 8); }
 struct ApplyStats { unsigned entries, applied, not_found, objects, active, scale, position, rotation, skipped, background,
                     copies, copied, lights, refused, refusal_lines, rings, boxes, parts_full, tubes, fogs, components_refused,
-                    relit, renumbered, lights_refused, pending_full; bool mirror; };
+                    relit, renumbered, lights_refused, pending_full, bound; bool mirror; };
 // -- 5c2 rings and boxes --
 // Compiled code of a one-argument method, its MethodInfo name checked (methodPointer 0x0, name 0x18, metadata v31).
 static bool compiled(const Api& a, void* klass, const char* name, void*& code, const void*& info, int args = 1) {
@@ -409,6 +410,14 @@ static bool arm_offsets(Walk& w, ChromaEnvOffsets* o) {
                    compiled(a, tr_class, "set_localPosition", o->set_position, o->set_position_mi) &&
                    compiled(a, tr_class, "set_localScale", o->set_scale, o->set_scale_mi) &&
                    compiled(a, palette_class(a, w.c, "", "TimeHelper"), "get_interpolationFactor", o->factor, o->factor_mi, 0);
+    }
+    if (o->calls && !o->anim_calls) {   // C1: the AnimateTrack frame (Unity Transform, 2.04 il2cpp wrappers)
+        void* tr_class = palette_class(a, w.c, "UnityEngine", "Transform");
+        o->anim_calls = compiled(a, tr_class, "set_position", o->set_world_position, o->set_world_position_mi) &&
+                        compiled(a, tr_class, "set_rotation", o->set_world_rotation, o->set_world_rotation_mi) &&
+                        compiled(a, tr_class, "get_localPosition", o->get_local_position, o->get_local_position_mi, 0) &&
+                        compiled(a, tr_class, "get_localRotation", o->get_local_rotation, o->get_local_rotation_mi, 0) &&
+                        compiled(a, tr_class, "get_localScale", o->get_local_scale, o->get_local_scale_mi, 0);
     }
     return o->calls;
 }
@@ -460,6 +469,25 @@ static void place_parts(Walk& w, void* object, uint8_t fields, ApplyStats& s) {
         ++s.boxes;
     }
 }
+// The first TrackLaneRing and ParametricBoxController of the object's subtree (place_parts' rule).
+static void find_parts(Walk& w, void* object, void*& ring, void*& box) {
+    const Api& a = w.a; ring = box = NULL;
+    void* list = w.behaviours(object, true);
+    if (w.failed || !list) return;
+    for (uintptr_t i = 0, n = a.array_length(list); i < n && (!ring || !box); ++i) {
+        void* part = component_at(list, i); void* klass = part ? a.object_get_class(part) : NULL;
+        if (!ring && klass == w.ring_class) ring = part;
+        if (!box && klass == w.box_class) box = part;
+    }
+}
+// C1: the object joins the entry's tracks (after its static transform, as Heck adds the TransformController).
+static void bind_tracks(Walk& w, const ChromaEnvEntry& e, const ChromaEnvLines::Ref& ref, ApplyStats& s) {
+    if (!w.anim || !w.offsets || !e.track_count) return;
+    void *ring = NULL, *box = NULL;
+    find_parts(w, ref.object, ring, box);
+    if (w.failed) return;
+    if (chroma_anim_bind(*w.anim, ref.transform, at<uintptr_t>(ref.transform, 0x10), ring, box, e.tracks, e.track_count)) ++s.bound;
+}
 static void apply_components(Walk& w, void* object, const ChromaEnvEntry& e, ApplyStats& s);
 // One entry on one object; returns false when a managed call threw.
 static void apply_lights(Walk& w, void* object, const ChromaEnvEntry& e, ApplyStats& s);
@@ -485,6 +513,7 @@ static bool apply_one(Walk& w, const ChromaEnvEntry& e, const ChromaEnvLines::Re
     if (w.offsets && !w.failed) place_parts(w, ref.object, fields, s);
     if ((e.ext & kEnvExtMask) && !w.failed) apply_components(w, ref.object, e, s);
     if ((e.ext & kEnvLightValues) && !w.failed) apply_lights(w, ref.object, e, s);
+    if (e.track_count && !w.failed) bind_tracks(w, e, ref, s);
     return !w.failed;
 }
 // -- 5c3 components --
@@ -765,6 +794,11 @@ bool chroma_env_apply(const ChromaEnvHost& host, const ChromaChart& chart, bool 
     ApplyStats s; memset(&s, 0, sizeof(s)); s.mirror = left_handed;
     w.hooks = host.lights;
     w.offsets = arm_offsets(w, host.offsets) ? host.offsets : NULL;
+    if (host.anim) {
+        memset(host.anim, 0, sizeof(*host.anim));
+        w.anim = w.offsets && w.offsets->anim_calls ? host.anim : NULL;
+        if (!w.anim) host.log("[CHROMA ANIM] Transform methods or ring/box hooks unavailable; environment tracks do not animate");
+    }
     if (host.offsets && !w.offsets) host.log("[CHROMA ENV] ring/box classes or Transform setters differ; ring and box parts stay where the game puts them");
     char line[kEnvMaxPath + 160];
     // GradientBackground: off for every Chroma level (Chroma EnvironmentEnhancementManager.DelayedStart).
@@ -824,10 +858,10 @@ bool chroma_env_apply(const ChromaEnvHost& host, const ChromaChart& chart, bool 
     snprintf(line, sizeof(line), "[CHROMA ENV] %s: %u of %u entries applied to %u objects (active %u, scale %u, position %u, rotation %u%s); "
              "found nothing %u; ring/box parts skipped %u; rings placed %u, boxes placed %u (table full %u); GradientBackground off %u; "
              "duplicated %u copies of %u objects (lights registered %u, at once %u), duplicate refused %u; TubeBloom %u, BloomFog %u, components refused %u; "
-             "lights renumbered %u (registered again %u), light changes refused %u",
+             "lights renumbered %u (registered again %u), light changes refused %u; bound to tracks %u",
              got.scenes, s.applied, chart.env_count, s.objects, s.active, s.scale, s.position, s.rotation, s.mirror ? ", left-handed mirror" : "",
              s.not_found, s.skipped, s.rings, s.boxes, s.parts_full, s.background, s.copies, s.copied, s.lights, s.pending_full, s.refused, s.tubes, s.fogs,
-             s.components_refused, s.relit + s.renumbered, s.relit, s.lights_refused);
+             s.components_refused, s.relit + s.renumbered, s.relit, s.lights_refused, s.bound);
     host.log(line);
     return true;
 }

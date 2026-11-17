@@ -143,7 +143,39 @@ struct ChromaEnvOffsets {
     void *set_rotation, *set_position, *set_scale; const void *set_rotation_mi, *set_position_mi, *set_scale_mi;
     void* factor; const void* factor_mi;   // static TimeHelper.get_interpolationFactor (0.8095: the rings hook needs it)
     bool calls;
+    // C1 (level 10): world setters and local getters the AnimateTrack frame calls (compiled, no runtime_invoke).
+    void *set_world_position, *set_world_rotation, *get_local_position, *get_local_rotation, *get_local_scale;
+    const void *set_world_position_mi, *set_world_rotation_mi, *get_local_position_mi, *get_local_rotation_mi, *get_local_scale_mi;
+    bool anim_calls;
 };
+// C1: environment objects on animation tracks (Heck TransformController), bound once per level by
+// chroma_env_apply after the static transform; copies get their own binding. `native`: the
+// transform's m_CachedPtr then (a destroyed or reused object no longer matches). ring/box: the
+// first TrackLaneRing / ParametricBoxController of the subtree (their offsets follow the writes).
+static const uint32_t kAnimMaxObjects = 1024;
+struct ChromaAnimBinding { void* transform; uintptr_t native; void* ring; void* box; uint16_t tracks[8]; uint8_t n; };
+struct ChromaAnimTargets {
+    ChromaAnimBinding items[kAnimMaxObjects];
+    uint32_t count, over;   // over: objects beyond the limit (the level's animations are then off)
+    uint32_t objects() const { return count + over; }
+};
+// Binds `transform` to `tracks` (1..8); a transform bound before gets the new tracks.
+inline bool chroma_anim_bind(ChromaAnimTargets& t, void* transform, uintptr_t native, void* ring, void* box, const uint16_t* tracks, uint8_t n) {
+    if (!transform || !n || n > 8) return false;
+    ChromaAnimBinding* b = NULL;
+    for (uint32_t i = 0; i < t.count && !b; ++i) if (t.items[i].transform == transform) b = &t.items[i];
+    if (!b) {
+        if (t.count >= kAnimMaxObjects) { ++t.over; return false; }
+        b = &t.items[t.count++];
+    }
+    b->transform = transform; b->native = native; b->ring = ring; b->box = box; b->n = n;
+    memcpy(b->tracks, tracks, n * sizeof(uint16_t));
+    return true;
+}
+inline bool chroma_anim_touched(const ChromaAnimBinding& b, const uint8_t* dirty, uint16_t tracks) {
+    for (uint8_t i = 0; i < b.n; ++i) if (b.tracks[i] < tracks && dirty[b.tracks[i]]) return true;
+    return false;
+}
 inline int env_offset_find(const EnvOffset* items, uint16_t count, uintptr_t key) {
     uint16_t lo = 0, hi = count;
     while (lo < hi) { uint16_t mid = (uint16_t)(lo + (hi - lo) / 2); if (items[mid].key < key) lo = (uint16_t)(mid + 1); else hi = mid; }
@@ -251,6 +283,8 @@ struct ChromaEnvHost {
     // Stage 5c4: the plugin's live light-key table (Chroma LightWithIdRegisterer /
     // LightIDTableManager). NULL: lights still change type, no keys are kept.
     const struct ChromaEnvLightHooks* lights;
+    // C1 (level 10): objects of entries with tracks are bound here (needs `offsets` with anim_calls). NULL: none.
+    ChromaAnimTargets* anim;
 };
 struct ChromaEnvLightHooks {
     void (*mark)(void* light);                                   // MarkForTableRegister: its next registration adds a key

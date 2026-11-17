@@ -454,3 +454,9 @@ def test_strip_drops_the_animation_keys():
     assert chroma.strip(chart)["customData"] == {"bookmarks": []}
     legacy = chart2([anim2(_position=[0, 0, 0])], points=[])
     assert "_customData" not in chroma.strip(legacy)
+
+
+def test_plugin_declares_level_ten():
+    from pathlib import Path
+    code = (Path(__file__).resolve().parents[1] / "src/main.cpp").read_text(encoding="utf-8")
+    assert "ORB_CHROMA_V9 ORB_CHROMA_V10\"" in code

@@ -1,3 +1,8 @@
+## 0.7.40-orb.18 — bundled plugin 0.8099, unreleased
+
+- The in-game toast preview shows the bundled plugin version 0.8099 (Chroma
+  level 10: environment tracks and `AnimateTrack`).
+
 ## 0.7.40-orb.17 — bundled plugin 0.8098, unreleased
 
 - The in-game toast preview shows the bundled plugin version 0.8098 (Chroma

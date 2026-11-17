@@ -34,6 +34,7 @@
 #include "additive_chroma_env.h"
 #include "additive_chroma_lights.h"
 #include "additive_chroma_bombs.h"
+#include "additive_chroma_anim.h"
 #include "additive_song_packs.h"
 #include "additive_probe_level.h"
 #include "additive_palette.h"
@@ -173,10 +174,18 @@ static bool g_spawn_level = false;   // this level's chart sets the spawn effect
 struct SpawnStats { unsigned shown, hidden, layout; };
 static SpawnStats g_sstats;
 static void *g_spawner_class = NULL, *g_spawn_data_class = NULL;
+// C1 (level 10): environment tracks and AnimateTrack. g_anim reads g_session.chart: stop it before the session ends.
+static ChromaAnimTargets g_targets;   // bound by chroma_env_apply (copies included)
+static ChromaAnim g_anim;
+static bool g_anim_level = false, g_anim_ready = false;   // level: the chart animates; ready: bound, under the limit
+struct AnimStats { uint64_t hook_us, hook_max_us, ticks; unsigned writes, rings, boxes, gone, parts_full; };
+static AnimStats g_astats;
 static void say(const char* text) { if (g_log) g_log(text); }
 static void chroma_release(void* block);   // sidecar memory, below
+static void anim_stop() { g_anim_level = g_anim_ready = false; g_anim.free(chroma_release); }
 static void broken(const char* what) {
     if (g_broken) return;
+    anim_stop();
     g_broken = true; g_session.end(chroma_release); g_lights_level = false;   // own lights: the game's path again
     char line[160]; snprintf(line, sizeof(line), "[CHROMA] disabled for this run: unexpected %s", what); say(line);
 }
@@ -303,8 +312,18 @@ static void report_props() {
              "whole groups (before the groups were built %u, groups unavailable %u)", g_level, t.events, t.selected, t.outside, t.early, t.failed);
     say(line);
 }
+static void report_anim() {
+    if (!g_level[0] || !g_anim_level) return;
+    const AnimStats& t = g_astats; char line[320];
+    snprintf(line, sizeof(line), "[CHROMA ANIM] level %s: objects %u, tracks %u, events %u, active max %u, hook avg %llu us max %llu us (%llu ticks), "
+             "writes %u, rings %u, boxes %u (table full %u), gone %u%s", g_level, g_targets.count, (unsigned)g_anim.tracks,
+             g_anim.chart ? g_anim.chart->anim_count : 0u, g_anim.active_max, (unsigned long long)(t.ticks ? t.hook_us / t.ticks : 0),
+             (unsigned long long)t.hook_max_us, (unsigned long long)t.ticks, t.writes, t.rings, t.boxes, t.parts_full, t.gone,
+             g_anim_ready ? "" : " (not running)");
+    say(line);
+}
 static void report_effects() {
-    report_lights(); report_bombs(); report_spawn(); report_props();
+    report_lights(); report_bombs(); report_spawn(); report_props(); report_anim();
     const EffectStats& t = g_stats;
     if (!g_level[0] || !(t.ring | t.ring_filtered | t.ring_fallback | t.step | t.step_fallback | t.pair | t.pair_fallback | t.single | t.single_fallback |
                          t.gradient | t.gradient_off | t.gradient_fallback)) return;
@@ -359,6 +378,7 @@ static void start_level(void* setup) {
     g_keys_level = false; g_mark_count = 0;
     g_prop_level = false; memset(g_prop_ready, 0, sizeof(g_prop_ready)); memset(&g_pstats, 0, sizeof(g_pstats));
     g_claimed_event = NULL; g_claimed_record = NULL;
+    anim_stop(); memset(&g_astats, 0, sizeof(g_astats)); g_targets.count = g_targets.over = 0;
     g_session.end(chroma_release); g_diag_events = 0; g_diag_lights = 0; reset_effect_state(); g_left_handed = false;
     g_offsets.ring_count = g_offsets.box_count = 0; g_offsets.full = 0; g_ring_logged = false;   // the previous level's objects are gone
     if (g_broken || !setup) return;
@@ -415,9 +435,13 @@ static void start_level(void* setup) {
     g_keys_level = g_lights_level && chart.light_keys;
     for (uint32_t i = 0; g_lights_level && i < chart.event_count && !g_prop_level; ++i) g_prop_level = (chart.events[i].flags & kChromaPropId) != 0;
     if (g_keys_level) light_table_load(g_table, chart.table_count, chart.table);
-    snprintf(line, sizeof(line), "[CHROMA] id=%s mode=%s difficulty=%d events=%u notes=%u walls=%u light ids=%u%s%s%s", id, kModes[mode], key.difficulty,
+    if (chart.anim_count && g_env_host.anim) {
+        g_anim_level = g_anim.init(g_session.chart, chroma_alloc);
+        if (!g_anim_level) { g_anim.free(chroma_release); say("[CHROMA ANIM] out of memory; environment tracks do not animate"); }
+    } else if (chart.anim_count) say("[CHROMA ANIM] ring/box hooks unavailable; environment tracks do not animate");
+    snprintf(line, sizeof(line), "[CHROMA] id=%s mode=%s difficulty=%d events=%u notes=%u walls=%u light ids=%u%s%s%s%s", id, kModes[mode], key.difficulty,
              chart.event_count, chart.note_count, chart.wall_count, chart.light_id_count, g_lights_level ? " (per light)" : "",
-             g_keys_level ? " (keys, live table)" : "", g_left_handed ? " left-handed" : "");
+             g_keys_level ? " (keys, live table)" : "", g_left_handed ? " left-handed" : "", g_anim_level ? " (animated tracks)" : "");
     say(line);
 }
 static void load_hook(void* self, const void* method) {
@@ -1093,18 +1117,97 @@ static void props_build() {
         say(line);
     }
 }
+// C1: one frame of environment animations. Only objects whose tracks changed are written, through compiled
+// Transform setters; their ring/box offsets follow (Chroma TrackLaneRingOffset / ParametricBox override).
+static void anim_follow_parts(const ChromaAnimBinding& b, const ChromaAnimPose& p) {
+    const ChromaEnvOffsets& o = g_offsets;
+    const bool position = (p.has & (1 << kAnimPosition)) != 0, rotation = (p.has & (1 << kAnimRotation)) != 0, scale = (p.has & (1 << kAnimScale)) != 0;
+    if (b.ring && (position || rotation) && peek<uintptr_t>(b.ring, 0x10)) {
+        void* tr = peek<void*>(b.ring, 0x50);
+        if (tr && position) {   // the game's posZ includes the offset's z: move it by the offset's change, the ring's zoom stays
+            const EnvVec v = ((EnvVec (*)(void*, const void*))o.get_local_position)(tr, o.get_local_position_mi);
+            const EnvVec old = peek<EnvVec>(b.ring, 0x40);
+            poke<EnvVec>(b.ring, 0x40, v);
+            poke<float>(b.ring, 0x30, peek<float>(b.ring, 0x30) + (v.z - old.z)); poke<float>(b.ring, 0x34, peek<float>(b.ring, 0x34) + (v.z - old.z));
+        }
+        if (tr && rotation) {
+            const EnvQuat q = ((EnvQuat (*)(void*, const void*))o.get_local_rotation)(tr, o.get_local_rotation_mi);
+            const bool known = env_offset_find(g_offsets.rings, g_offsets.ring_count, (uintptr_t)b.ring) >= 0;
+            EnvOffset* slot = env_offset_slot(g_offsets.rings, g_offsets.ring_count, g_offsets.full, (uintptr_t)b.ring);
+            if (!slot) ++g_astats.parts_full;
+            else {
+                slot->transform = (uintptr_t)tr; slot->native = peek<uintptr_t>(b.ring, 0x10); slot->rotation = q;
+                if (!known) poke<float>(b.ring, 0x24, 0.0f);   // as the static path when the offset starts; the spin then continues
+            }
+        }
+        ++g_astats.rings;
+    }
+    if (b.box && (position || scale) && peek<uintptr_t>(b.box, 0x10)) {
+        void* tr = peek<void*>(b.box, 0x68);
+        EnvOffset* slot = tr ? env_offset_slot(g_offsets.boxes, g_offsets.box_count, g_offsets.full, (uintptr_t)b.box) : NULL;
+        if (tr && !slot) ++g_astats.parts_full;
+        if (slot) {
+            slot->transform = (uintptr_t)tr; slot->native = peek<uintptr_t>(b.box, 0x10);
+            if (position) { slot->position = ((EnvVec (*)(void*, const void*))o.get_local_position)(tr, o.get_local_position_mi); slot->has |= kBoxPosition; }
+            if (scale) { slot->scale = ((EnvVec (*)(void*, const void*))o.get_local_scale)(tr, o.get_local_scale_mi); slot->has |= kBoxScale; }
+            ++g_astats.boxes;
+        }
+    }
+}
+static void anim_tick(float now) {
+    const uint64_t start = sceKernelGetProcessTime();
+    const ChromaEnvOffsets& o = g_offsets;
+    g_anim.advance(now);
+    for (uint32_t i = 0; i < g_targets.count; ++i) {
+        ChromaAnimBinding& b = g_targets.items[i];
+        if (!b.n || !chroma_anim_touched(b, g_anim.dirty, g_anim.tracks)) continue;
+        if (peek<uintptr_t>(b.transform, 0x10) != b.native) { b.n = 0; ++g_astats.gone; continue; }   // destroyed or reused
+        ChromaAnimPose p;
+        if (!chroma_anim_pose(g_anim, b.tracks, b.n, g_left_handed, p)) continue;
+        void* tr = b.transform;
+        if (p.has & (1 << kAnimScale)) ((void (*)(void*, EnvVec, const void*))o.set_scale)(tr, p.scale, o.set_scale_mi);
+        if (p.has & (1 << kAnimPosition)) {
+            if (p.local_position) ((void (*)(void*, EnvVec, const void*))o.set_position)(tr, p.position, o.set_position_mi);
+            else ((void (*)(void*, EnvVec, const void*))o.set_world_position)(tr, p.position, o.set_world_position_mi);
+        }
+        if (p.has & (1 << kAnimRotation)) {
+            if (p.local_rotation) ((void (*)(void*, EnvQuat, const void*))o.set_rotation)(tr, p.rotation, o.set_rotation_mi);
+            else ((void (*)(void*, EnvQuat, const void*))o.set_world_rotation)(tr, p.rotation, o.set_world_rotation_mi);
+        }
+        ++g_astats.writes;
+        if (b.ring || b.box) anim_follow_parts(b, p);
+    }
+    g_anim.clear_dirty();
+    const uint64_t spent = sceKernelGetProcessTime() - start;
+    g_astats.hook_us += spent; ++g_astats.ticks; if (spent > g_astats.hook_max_us) g_astats.hook_max_us = spent;
+}
+// After the environment: the level animates when its objects are bound and within the limit.
+static void anim_arm() {
+    if (!g_anim_level) return;
+    if (g_targets.over) {
+        char line[160]; snprintf(line, sizeof(line), "[CHROMA ANIM] off: %u objects (limit %u); the environment stays static",
+                                 g_targets.objects(), kAnimMaxObjects);
+        say(line); return;
+    }
+    g_anim_ready = g_targets.count != 0;
+    if (!g_anim_ready) say("[CHROMA ANIM] no object on an animated track; nothing animates");
+}
 static void time_update_hook(void* self, const void* method) {
     Detour_Stub(&g_env_detour, void (*)(void*, const void*), self, method);
-    if (g_lights_level && g_session.active && !g_broken) {   // the first clock after the level load is this level's
+    if ((g_lights_level || g_anim_level) && g_session.active && !g_broken) {   // the first clock after the level load is this level's
         if (g_clock_pending) { g_level_clock = self; g_clock_pending = false; }
-        if (self == g_level_clock && clock_ok(self)) lights_tick(peek<float>(self, 0x84));
+        if (self == g_level_clock && clock_ok(self)) {
+            const float now = peek<float>(self, 0x84);
+            if (g_lights_level) lights_tick(now);
+            if (g_anim_ready) anim_tick(now);
+        }
     }
     if (g_bomb_sample && !g_bomb_original_known && !g_bomb_original_failed && !g_broken) bomb_capture();
     if (g_env_frames < 0) return;
     ++g_env_frames;
     // Only levels with a sidecar (session) change the scene; GradientBackground goes for every one, like Chroma.
     if (g_env_frames == kEnvApplyFrame && g_session.active && !g_broken) {
-        chroma_env_apply(g_env_host, g_session.chart, g_left_handed); props_build();
+        chroma_env_apply(g_env_host, g_session.chart, g_left_handed); props_build(); anim_arm();
         if (g_bomb_level) bomb_blocks_prepare();
     }
     if (g_env_frames == kEnvDumpFrame && g_env_dump) chroma_env_dump(g_env_host, kEnvDumpFolder);
@@ -1233,6 +1336,7 @@ bool chroma_install(const ChromaHost& host) {
             g_parts_hooked = ring && box;
         }
         g_env_host.offsets = g_parts_hooked ? &g_offsets : NULL;
+        g_env_host.anim = g_parts_hooked ? &g_targets : NULL;   // C1: AnimateTrack needs the ring/box hooks and the clock
         if (g_env_hooked) say(g_parts_hooked ? "[CHROMA ENV] ring/box placement armed (TrackLaneRingsManager.LateUpdate, ParametricBoxController.Refresh); NOT hardware verification"
                                              : "[CHROMA ENV] ring/box fingerprints differ or hooks failed; ring and box parts stay where the game puts them");
         // Stage 3b: needs the clock (own lights' fades), SetColorForId, RegisterLight and Interpolate.
@@ -1279,11 +1383,12 @@ bool chroma_install(const ChromaHost& host) {
 void chroma_uninstall() {
     if (!g_installed) return;
     report_effects();
+    anim_stop();
     unhook_all(); g_session.end(chroma_release); g_installed = false; g_gradients = false;
     if (g_set_color_hooked) { Detour_RestoreFunction(&g_set_color_detour); g_set_color_hooked = false; }
     g_lights = g_lights_level = false; g_group_count = 0;
     if (g_env_hooked) { Detour_RestoreFunction(&g_env_detour); g_env_hooked = false; g_env_frames = -1; }
-    if (g_parts_hooked) { Detour_RestoreFunction(&g_box_detour); Detour_RestoreFunction(&g_ring_detour); g_parts_hooked = false; g_env_host.offsets = NULL; }
+    if (g_parts_hooked) { Detour_RestoreFunction(&g_box_detour); Detour_RestoreFunction(&g_ring_detour); g_parts_hooked = false; g_env_host.offsets = NULL; g_env_host.anim = NULL; }
     if (g_bomb_hooked) { Detour_RestoreFunction(&g_bomb_detour); g_bomb_hooked = false; g_bomb_level = false; }
     if (g_spawn_hooked) { Detour_RestoreFunction(&g_spawn_detour); g_spawn_hooked = false; g_spawn_level = false; }
     // The page stays mapped: a game thread may still be inside a relocated entry.

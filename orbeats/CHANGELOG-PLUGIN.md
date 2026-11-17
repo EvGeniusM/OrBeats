@@ -1,3 +1,25 @@
+## 0.8099 — Chroma level 10: environment tracks and AnimateTrack (not verified on PS4)
+
+- Declares `ORB_CHROMA_V10` and reads `BSDACHR8` sidecars: environment entries
+  carry animation tracks, charts carry `AnimateTrack` keyframes
+  (`additive_chroma.h`, decoder), colours go up to 100.
+- `additive_chroma_anim.h`: Heck's easings (`Easings.cs`), keyframes
+  (`LerpUnclamped`, shortest-arc `SlerpUnclamped`, easing of the right point),
+  events started by song time (a new event of a track's property replaces the
+  previous one; `repeat`; events already over give their last value), and the
+  pose of an object's tracks (positions add, scales and rotations multiply,
+  local over world, left-handed mirror). No libm, no allocation per frame;
+  checked against a Python reference under ASAN/UBSan.
+- The environment apply binds every found object and copy of an entry with
+  tracks (an object found again takes the new tracks) together with the first
+  ring and box of its subtree; more than 1024 objects switch the level's
+  animations off (`[CHROMA ANIM] off`). In the existing
+  `AudioTimeSyncController.Update` hook, objects whose tracks changed are
+  written through compiled Transform methods; ring offsets (position, rotation)
+  and box placements follow. One `[CHROMA ANIM]` line per level: objects,
+  tracks, events, most active animations, hook time (average/maximum, µs),
+  ring/box updates, objects gone.
+
 ## 0.8098 — Chroma object colours for left-handed players (not verified on PS4)
 
 - Hardware run of 0.8096 (BeatSaver 12ad1 "Colors", left-handed): only 3 of

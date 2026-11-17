@@ -3,7 +3,27 @@
 #include <assert.h>
 #include <math.h>
 using namespace BsdAdditive;
+// C1: objects bound to animation tracks; an entry that finds an object again replaces its tracks (Heck overwrite).
+static void anim_targets() {
+    static ChromaAnimTargets t; memset(&t, 0, sizeof(t));
+    const uint16_t a[2] = {3, 1}, b[1] = {7};
+    int x = 0, y = 0, ring = 0, box = 0;
+    assert(chroma_anim_bind(t, &x, 0x10, &ring, NULL, a, 2) && t.count == 1);
+    assert(t.items[0].transform == &x && t.items[0].native == 0x10 && t.items[0].ring == &ring && !t.items[0].box);
+    assert(t.items[0].n == 2 && t.items[0].tracks[0] == 3 && t.items[0].tracks[1] == 1);
+    assert(chroma_anim_bind(t, &y, 0x20, NULL, &box, a, 2) && t.count == 2 && t.items[1].box == &box);
+    assert(chroma_anim_bind(t, &x, 0x10, &ring, NULL, b, 1) && t.count == 2 && t.items[0].n == 1 && t.items[0].tracks[0] == 7);   // replaced
+    assert(!chroma_anim_bind(t, &x, 0x10, NULL, NULL, a, 0) && !chroma_anim_bind(t, &x, 0x10, NULL, NULL, a, 9) && t.count == 2);
+    static int many[kAnimMaxObjects + 5];
+    for (uint32_t i = 2; i < kAnimMaxObjects + 5; ++i) chroma_anim_bind(t, &many[i], 1, NULL, NULL, a, 1);
+    assert(t.count == kAnimMaxObjects && t.over == 5 && t.objects() == kAnimMaxObjects + 5);
+    // Which bindings a frame rewrites: any of their tracks changed.
+    uint8_t dirty[8] = {0, 0, 0, 0, 0, 0, 0, 1};
+    assert(chroma_anim_touched(t.items[0], dirty, 8) && !chroma_anim_touched(t.items[1], dirty, 8));
+    ChromaAnimBinding far; memset(&far, 0, sizeof(far)); far.n = 1; far.tracks[0] = 9; assert(!chroma_anim_touched(far, dirty, 8));
+}
 int main() {
+    anim_targets();
     // Chroma's scene rule.
     assert(chroma_env_scene_wanted("BillieEnvironment") && chroma_env_scene_wanted("Environment"));
     assert(!chroma_env_scene_wanted("MainMenu") && !chroma_env_scene_wanted("MenuEnvironment") && !chroma_env_scene_wanted("GameCore"));
