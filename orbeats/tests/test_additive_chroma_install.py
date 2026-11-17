@@ -123,7 +123,7 @@ def install_body():
 def test_install_wiring_publishes_before_library_and_undoes_on_failure():
     body = install_body()
     # Chroma extraction is requested only for a plugin that declared the marker.
-    assert 'cap.get("chroma") in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10)' in body and '{"chroma": cap["chroma"]}' in body
+    assert 'cap.get("chroma") in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)' in body and '{"chroma": cap["chroma"]}' in body
     assert body.count("additive_chroma.publish(") == 2
     new_song = body.index("chroma_created = additive_chroma.publish(")
     assert body.index("score_source.publish(ftp", body.index("metadata = source_metadata")) < new_song

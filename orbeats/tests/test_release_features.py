@@ -255,6 +255,7 @@ def main_artifact(tmp_path):
         (b"ORB_CHROMA_V7\0ORB_CHROMA_V8\0", 8),
         (b"ORB_CHROMA_V8\0ORB_CHROMA_V9\0", 9),
         (b"ORB_CHROMA_V9\0ORB_CHROMA_V10\0", 10),
+        (b"ORB_CHROMA_V10\0ORB_CHROMA_V11\0", 11),
         (None, 0),
     ],
 )

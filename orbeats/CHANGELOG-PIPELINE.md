@@ -1,3 +1,24 @@
+## 0.5403-orb.17 — Chroma level 11: `Standard` materials, geometry, V2 fog, unreleased
+
+- With a plugin declaring `ORB_CHROMA_V11` (0.8101): V2 `_materials` / V3
+  `materials` with `_shader`/`shader` `Standard` and an optional colour;
+  environment entries with `_geometry`/`geometry` (`type` Sphere, Capsule,
+  Cylinder, Cube, Plane or Quad; `material` by name or inline; `collision`)
+  carrying a transform, `active` and `track`; V2 `AssignFogTrack` (one per
+  chart) and `_attenuation`, `_offset`, `_startY`, `_height` in `AnimateTrack`
+  on that track only. Refused: other shaders (`OpaqueLight`, `TransparentLight`,
+  `BillieWater`…), `shaderKeywords` and `track` on a material, `Triangle`,
+  geometry with `id`/`lookupMethod`/`duplicate`/`components`/`_lightID`, fog
+  properties on another track, transforms on the fog track, a second
+  `AssignFogTrack`, V3 fog (`AnimateComponent`). At most 2000 geometry objects
+  and 64 materials per chart.
+- Such sidecars are `BSDACHR9`: a geometry entry has method 255 and no lookup
+  string, followed by its type, material and collision; fog properties carry
+  one number per point; the animation block ends with the fog track and the
+  `AssignFogTrack` time, and the chart with the material table (see
+  `additive_chroma._environment_block`, `_materials_block`). Maps without
+  these keep their bytes.
+
 ## 0.5403-orb.16 — Chroma level 10: environment tracks and `AnimateTrack`, unreleased
 
 - With a plugin declaring `ORB_CHROMA_V10` (0.8099): environment entries keep

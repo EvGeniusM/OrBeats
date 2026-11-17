@@ -294,3 +294,105 @@ def test_extract_carries_fog_and_materials():
     out = ex(fog_chart([ASSIGN, fog_event(_attenuation=[0.0001])]))
     assert out["materials"] == [dict(preset=0, color=None)]
     assert out["animation"]["tracks"] == ["t", "fog"] and out["animation"]["fog"] == dict(track=1, time=1.0)
+
+
+# --- task 3: sidecar v9 ---------------------------------------------------------------------------------
+
+import hashlib
+import struct
+
+import chroma_reference as ref
+from chroma_reference import LEVEL_ID
+
+
+def records11(chart):
+    records = chroma.extract(chart, sec, 11)
+    if "environment" in records:
+        records["environment"] = dict(name="BTSEnvironment", entries=records["environment"])
+    return dict(mode=0, difficulty=4, **records)
+
+
+def test_older_references_keep_their_bytes():
+    want = {"": "24170dd79c3c78f6", "_v2": "7731a9cd8b1e2402", "_v3": "95405282fd3865b6", "_v4": "e719a362cdeddbd0",
+            "_v5": "6fc918af7cc83fb9", "_v6": "e3b9cc92b97577f0", "_v7": "5b2caa2415120d73"}
+    for name, digest in want.items():
+        assert hashlib.sha256(getattr(ref, "reference_sidecar" + name)()).hexdigest()[:16] == digest
+    assert ref.reference_sidecar_v8()[:8] == b"BSDACHR8"
+
+
+def test_level_eleven_without_c2_data_writes_the_old_version():
+    chart = v2(_environment=[{"_id": "X", "_lookupMethod": "Exact", "_active": False}])
+    assert chroma.encode(LEVEL_ID, [records11(chart)])[:8] == b"BSDACHR3"
+    assert chroma.encode(LEVEL_ID, [records11(v2())])[:8] == b"BSDACHR1"
+
+
+def test_reference_v9_layout():
+    data = ref.reference_sidecar_v9()
+    assert data[:8] == b"BSDACHR9"
+    # Chart tail after the walls: environment block, light table, animation block, materials.
+    env = struct.pack("<B", 14) + b"BTSEnvironment" + struct.pack("<I", 3)
+    env += struct.pack("<BH", 0, 5) + b"Door$" + bytes([1]) + bytes([0])  # active false, no ext
+    env += bytes([255, 8 | 4, 0]) + struct.pack("<3f", 2, 2, 2) + struct.pack("<3f", 0.6, 0, 0) + bytes([3, 0, 0])
+    env += bytes([255, 32, 0]) + struct.pack("<3f", 0, 90, 0) + bytes([0, 1, 1])
+    anim = struct.pack("<H", 2) + bytes([0]) + bytes([1]) + struct.pack("<H", 0) + bytes([0]) + struct.pack("<I", 3)
+    anim += struct.pack("<fHBBfIBH", 0.0, 0, 0, 1, 0.0, 0, 1, 1) + struct.pack("<f3fB", 0.0, 0, 0.6, 0, 1)
+    anim += struct.pack("<fHBBfIBH", 0.0, 1, 5, 1, 0.0, 0, 1, 1) + struct.pack("<ffB", 0.0, 0.0001, 1)
+    anim += struct.pack("<fHBBfIBH", 1.0, 1, 8, 0, 2.0, 0, 1, 2)
+    anim += struct.pack("<ffB", 0.0, 0.0, 1) + struct.pack("<ffB", 1.0, 10.0, chroma.EASINGS["easeInQuad"])
+    anim += struct.pack("<Hf", 1, 0.5)
+    mats = bytes([2]) + bytes([0, 0]) + bytes([0, 1]) + struct.pack("<4f", 1, 0, 0, 1)
+    assert data.endswith(env + bytes([0]) + anim + mats)
+
+
+def test_materials_only_write_bsdachr9():
+    chart = v3(materials=MATS3, environment=[{"geometry": {"type": "Cube", "material": "m"}}])
+    data = chroma.encode(LEVEL_ID, [records11(chart)])
+    assert data[:8] == b"BSDACHR9"
+    # no tracks: animation block is u16 0 tracks, per entry u8 0, u32 0 events, fog 0xFFFF + 0.0
+    assert data.endswith(bytes([255, 0, 0, 3, 0, 0]) + bytes([0]) + struct.pack("<H", 0) + bytes([0])
+                         + struct.pack("<I", 0) + struct.pack("<Hf", 0xFFFF, 0.0) + bytes([1, 0, 0]))
+
+
+def v9_item():
+    return records11(v2(_materials=MATS2, _environment=[geo2()], _customEvents=[
+        {"_time": 0, "_type": "AssignFogTrack", "_data": {"_track": "fog"}},
+        {"_time": 0, "_type": "AnimateTrack", "_data": {"_track": "fog", "_attenuation": [0.0001]}}]))
+
+
+def bad(item, path, value):
+    target = item
+    for key in path[:-1]:
+        target = target[key]
+    target[path[-1]] = value
+    return item
+
+
+@pytest.mark.parametrize("path,value", [
+    (("environment", "entries", 0, "geometry", "type"), 6),
+    (("environment", "entries", 0, "geometry", "material"), 1),
+    (("environment", "entries", 0, "geometry", "collision"), 2),
+    (("environment", "entries", 0, "duplicate"), 2),
+    (("environment", "entries", 0, "components"), {"TubeBloomPrePassLight.colorAlphaMultiplier": 1.0}),
+    (("environment", "entries", 0, "id"), "x"),
+    (("materials", 0, "preset"), 1),
+    (("materials", 0, "color"), (1, 1, 1)),
+    (("materials", 0, "color"), (200, 1, 1, 1)),
+    (("materials",), [dict(preset=0, color=None)] * 65),
+    (("animation", "fog", "track"), 2),
+    (("animation", "fog", "time"), -1.0),
+    (("animation", "events", 0, "prop"), 9),
+    (("animation", "events", 0, "points"), [(0.0, (1.0, 2.0, 3.0), 1)]),
+    (("animation", "events", 0, "points"), [(0.0, (2e5,), 1)]),
+    (("animation", "events", 0, "track"), 0),
+    (("animation", "fog"), None),
+])
+def test_bad_v9_records_are_refused(path, value):
+    chroma.encode(LEVEL_ID, [v9_item()])
+    with pytest.raises(ValueError):
+        chroma.encode(LEVEL_ID, [bad(v9_item(), path, value)])
+
+
+def test_strip_drops_materials():
+    chart = v2(_materials=MATS2, _environment=[geo2()], _time=3)
+    assert chroma.strip(chart)["_customData"] == {"_time": 3}
+    assert "customData" not in chroma.strip(v3(materials=MATS3))

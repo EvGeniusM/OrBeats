@@ -243,7 +243,8 @@ def import_song(source, output, ffmpeg='ffmpeg', chroma=False):
     # 8 = + ILightWithId lightID/type, V2 _lightID, live light keys (ORB_CHROMA_V8).
     # 9 = + bomb colours, note spawn effect, V2 _propID (ORB_CHROMA_V9).
     # 10 = + environment tracks and AnimateTrack position/rotation/scale (ORB_CHROMA_V10).
-    level = chroma if chroma in (2, 3, 4, 5, 6, 7, 8, 9, 10) else 1
+    # 11 = + Standard materials, primitive geometry, V2 AssignFogTrack (ORB_CHROMA_V11).
+    level = chroma if chroma in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11) else 1
     chroma_ok = False
     if chroma:
         # A Chroma requirement is honored only when every installed chart uses

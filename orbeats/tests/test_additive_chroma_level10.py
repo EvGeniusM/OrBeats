@@ -445,7 +445,7 @@ def test_importer_passes_level_ten():
     import importlib.util
     from pathlib import Path
     path = Path(__file__).resolve().parents[1] / "development/scripts/import_v3_additive.py"
-    assert "level = chroma if chroma in (2, 3, 4, 5, 6, 7, 8, 9, 10) else 1" in path.read_text(encoding="utf-8")
+    assert "level = chroma if chroma in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11) else 1" in path.read_text(encoding="utf-8")
 
 
 def test_strip_drops_the_animation_keys():

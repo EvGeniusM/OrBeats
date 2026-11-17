@@ -252,3 +252,24 @@ def test_lights_only_chart_is_skipped_before_any_conversion(tmp_path):
     report, _ = run(tmp_path, {"Easy": lights, "Expert": v3_chart()}, requirements=["Chroma"])
     assert report["skipped_difficulties"] == ["Easy (lighting-only; no playable objects)"]
     assert [c["difficulty"] for c in report["chroma_charts"]] == [3]
+
+
+def test_geometry_and_fog_are_imported_only_for_the_level_eleven_plugin(tmp_path):
+    chart = v2_chart()
+    chart["_customData"] = {
+        "_materials": {"m": {"_shader": "Standard"}},
+        "_environment": [{"_geometry": {"_type": "Cube", "_material": "m"}, "_position": [0, 1, 0], "_track": "t"}],
+        "_customEvents": [{"_time": 0, "_type": "AssignFogTrack", "_data": {"_track": "fog"}},
+                          {"_time": 0, "_type": "AnimateTrack", "_data": {"_track": "fog", "_attenuation": [0.0001]}}]}
+    with pytest.raises(ValueError, match="_materials"):
+        run(tmp_path / "level10", {"Expert": chart}, chroma=10, requirements=["Chroma"], environment="GreenDayEnvironment")
+    report, out = run(tmp_path / "level11", {"Expert": chart}, chroma=11, requirements=["Chroma"],
+                      environment="GreenDayEnvironment")
+    (record,) = report["chroma_charts"]
+    assert record["materials"] == [dict(preset=0, color=None)]
+    assert record["environment"]["entries"][0]["geometry"] == dict(type=3, material=0, collision=False)
+    assert record["animation"]["fog"] == dict(track=1, time=0.0)
+    import additive_chroma
+    assert additive_chroma.encode("bsd_additive_0123456789abcdef01234567", report["chroma_charts"])[:8] == b"BSDACHR9"
+    written = "".join(p.read_text(encoding="utf-8") for p in out.rglob("*.dat"))
+    assert "_materials" not in written and "_geometry" not in written and "AssignFogTrack" not in written

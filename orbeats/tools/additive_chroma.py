@@ -43,6 +43,9 @@ MAGIC_V5 = b"BSDACHR5"
 MAGIC_V6 = b"BSDACHR6"
 MAGIC_V7 = b"BSDACHR7"
 MAGIC_V8 = b"BSDACHR8"  # level 10 (C1): environment tracks, AnimateTrack keyframes, colours up to 100
+MAGIC_V9 = b"BSDACHR9"  # level 11 (C2): Standard materials, primitive geometry, V2 fog track
+ENV_METHOD_GEOMETRY = 255  # BSDACHR9: an entry that creates a primitive (no lookup string)
+NO_FOG_TRACK = 0xFFFF
 # 16 MiB: 34aa3 KDA is 9.7 MiB (four identical 40k-event light shows).
 MAX_BYTES = 16 << 20
 LIMIT = 200_000
@@ -558,8 +561,8 @@ def strip(chart):
     # The environment list (level 4) and the animation keys (level 10) went to the sidecar;
     # the game never reads them (unsupported_keys allows only empty fake lists).
     top = chart.get(custom_key)
-    gone = ({"_environment", "_customEvents", "_pointDefinitions"} if legacy
-            else {"environment", "customEvents", "pointDefinitions", *FAKE_LISTS})
+    gone = ({"_environment", "_customEvents", "_pointDefinitions", "_materials"} if legacy
+            else {"environment", "customEvents", "pointDefinitions", "materials", *FAKE_LISTS})
     if isinstance(top, dict) and gone & set(top):
         rest = {k: v for k, v in top.items() if k not in gone}
         if rest:
@@ -931,8 +934,9 @@ def _event_v2(e, version=2):
     return out
 
 
-def _environment_block(block, version=3):
-    """BSDACHR3-6 environment block: scene name, then entries in file order."""
+def _environment_block(block, version=3, materials=0):
+    """BSDACHR3-9 environment block: scene name, then entries in file order. BSDACHR9: an entry
+    with `geometry` has method 255 and no id; after its values u8 type, u8 material, u8 collision."""
     if not block:
         return struct.pack("<BI", 0, 0)
     name, entries = block.get("name"), block.get("entries")
@@ -942,14 +946,29 @@ def _environment_block(block, version=3):
     if not isinstance(entries, list) or not 1 <= len(entries) <= MAX_ENV_ENTRIES:
         raise ValueError("invalid Chroma environment entries")
     out = bytearray(struct.pack("<B", len(name)) + name.encode("ascii") + struct.pack("<I", len(entries)))
+    geometries = 0
     for e in entries:
-        method, ident = e.get("method"), e.get("id")
-        if type(method) is not int or not 0 <= method < len(LOOKUP_METHODS):
-            raise ValueError("invalid Chroma environment method")
-        if not isinstance(ident, str) or not 1 <= len(ident) <= MAX_ENV_ID or any(not 0x20 <= ord(c) <= 0x7E for c in ident):
-            raise ValueError("invalid Chroma environment id")
-        if method == 0:
-            additive_chroma_regex.check(ident)
+        geometry = e.get("geometry")
+        if geometry is not None:
+            geometries += 1
+            if version < 9 or geometries > MAX_GEOMETRY or "method" in e or "id" in e or "duplicate" in e or e.get("components"):
+                raise ValueError("invalid Chroma geometry entry")
+            if not isinstance(geometry, dict) or set(geometry) != {"type", "material", "collision"}:
+                raise ValueError("invalid Chroma geometry")
+            kind, number, collision = geometry["type"], geometry["material"], geometry["collision"]
+            if (type(kind) is not int or not 0 <= kind < len(GEOMETRY_TYPES) or type(number) is not int
+                    or not 0 <= number < materials or type(collision) is not bool):
+                raise ValueError("invalid Chroma geometry")
+            tail = bytes([kind, number, int(collision)])
+        else:
+            method, ident = e.get("method"), e.get("id")
+            if type(method) is not int or not 0 <= method < len(LOOKUP_METHODS):
+                raise ValueError("invalid Chroma environment method")
+            if not isinstance(ident, str) or not 1 <= len(ident) <= MAX_ENV_ID or any(not 0x20 <= ord(c) <= 0x7E for c in ident):
+                raise ValueError("invalid Chroma environment id")
+            if method == 0:
+                additive_chroma_regex.check(ident)
+            tail = b""
         fields = 0
         if "active" in e:
             if type(e["active"]) is not bool:
@@ -999,11 +1018,34 @@ def _environment_block(block, version=3):
         tracks = e.get("tracks")
         if tracks is not None and version < 8:
             raise ValueError("Chroma environment tracks need a BSDACHR8 sidecar")
-        if not (fields or ext or tracks) or set(e) - {"method", "id", "active", "duplicate", "components", "tracks", *ENV_FIELDS}:
+        if not (fields or ext or tracks or geometry) or set(e) - {
+                "method", "id", "active", "duplicate", "components", "tracks", "geometry", *ENV_FIELDS}:
             raise ValueError("invalid Chroma environment entry")
-        raw = ident.encode("ascii")
-        out += struct.pack("<BH", method, len(raw)) + raw + struct.pack("<B", fields) + copies
-        out += (struct.pack("<B", ext) if version >= 5 else b"") + values + ext_values
+        if geometry is not None:
+            out += struct.pack("<B", ENV_METHOD_GEOMETRY)
+        else:
+            raw = ident.encode("ascii")
+            out += struct.pack("<BH", method, len(raw)) + raw
+        out += struct.pack("<B", fields) + copies
+        out += (struct.pack("<B", ext) if version >= 5 else b"") + values + ext_values + tail
+    return bytes(out)
+
+
+def _materials_block(materials):
+    """BSDACHR9: u8 n <= 64; per material u8 preset (0 Standard), u8 flags (1: rgba follows), [4 f32]."""
+    materials = materials or []
+    if not isinstance(materials, list) or len(materials) > MAX_MATERIALS:
+        raise ValueError("invalid Chroma materials")
+    out = bytearray(struct.pack("<B", len(materials)))
+    for m in materials:
+        if not isinstance(m, dict) or set(m) != {"preset", "color"} or type(m["preset"]) is not int or not 0 <= m["preset"] < len(MATERIAL_PRESETS):
+            raise ValueError("invalid Chroma material")
+        rgba = m["color"]
+        if rgba is not None and (not isinstance(rgba, (list, tuple)) or len(rgba) != 4):
+            raise ValueError("invalid Chroma material colour")
+        out += bytes([m["preset"], 0 if rgba is None else 1])
+        if rgba is not None:
+            out += _rgba(list(rgba), MAX_COLOR_V10)
     return bytes(out)
 
 
@@ -1074,8 +1116,11 @@ def _chart(item, version=1):
         # x/y are signed bytes: decorative walls outside the lanes (x = -1, 4) are legal.
         out += time + struct.pack("<bbBB", _i8(w["x"], "wall x"), _i8(w["y"], "wall y"), _u8(w["w"], "wall w"), _u8(w["h"], "wall h"))
         out += _real(w["duration"], -MAX_TIME, MAX_TIME, "wall duration") + _rgba(w["rgba"], limit)
+    materials = item.get("materials") or []
+    if materials and version < 9:
+        raise ValueError("Chroma materials need a BSDACHR9 sidecar")
     if version >= 3:
-        out += _environment_block(item.get("environment"), version)
+        out += _environment_block(item.get("environment"), version, len(materials) if isinstance(materials, list) else 0)
     elif item.get("environment"):
         raise ValueError("Chroma environment needs a BSDACHR3 sidecar")
     if version >= 6:
@@ -1083,23 +1128,34 @@ def _chart(item, version=1):
     elif item.get("light_table") is not None:
         raise ValueError("Chroma light keys need a BSDACHR6 sidecar")
     if version >= 8:
-        out += _animation_block(item.get("animation"), (item.get("environment") or {}).get("entries") or [])
+        out += _animation_block(item.get("animation"), (item.get("environment") or {}).get("entries") or [], version)
     elif item.get("animation"):
         raise ValueError("Chroma animations need a BSDACHR8 sidecar")
+    if version >= 9:
+        out += _materials_block(materials)
     return bytes(out)
 
 
-def _animation_block(animation, entries):
+def _animation_block(animation, entries, version=8):
     """BSDACHR8: u16 tracks; per environment entry u8 n + n x u16 track; u32 events, each
     f32 time, u16 track, u8 prop, u8 flags (1 instant), f32 duration, u32 repeat, u8 easing,
     u16 points, then per point f32 t, 3 (position, localPosition, scale) or 4 (quaternion)
-    f32 values and u8 easing."""
+    f32 values and u8 easing. BSDACHR9: props 5-8 (fog) carry 1 f32 per point, and the
+    block ends with u16 fog track (0xFFFF: none) + f32 AssignFogTrack time."""
     import additive_chroma_anim as anim
     names = (animation or {}).get("tracks") or []
     events = (animation or {}).get("events") or []
+    fog = (animation or {}).get("fog")
     tracked = any(e.get("tracks") is not None for e in entries)
-    if bool(animation) != bool(events) or bool(events) != tracked or not isinstance(names, list):
+    if (bool(animation) != bool(events) or bool(events) != (tracked or fog is not None) or not isinstance(names, list)
+            or (fog is not None and version < 9)):
         raise ValueError("Chroma environment tracks and animations need each other")
+    props = len(ANIM_PROPERTIES) + (len(FOG_PROPERTIES) if version >= 9 else 0)
+    fog_track = NO_FOG_TRACK
+    if fog is not None:
+        if not isinstance(fog, dict) or set(fog) != {"track", "time"} or type(fog["track"]) is not int or not 0 <= fog["track"] < len(names):
+            raise ValueError("invalid Chroma fog track")
+        fog_track = fog["track"]
     if events and not 1 <= len(names) <= anim.MAX_TRACKS:
         raise ValueError("invalid Chroma track count")
     out = bytearray(struct.pack("<H", len(names)))
@@ -1121,8 +1177,10 @@ def _animation_block(animation, entries):
         track, prop, instant, repeat = e["track"], e["prop"], e["instant"], e["repeat"]
         if type(track) is not int or not 0 <= track < len(names):
             raise ValueError("invalid Chroma animation track")
-        if type(prop) is not int or not 0 <= prop < len(ANIM_PROPERTIES) or type(instant) is not bool:
+        if type(prop) is not int or not 0 <= prop < props or type(instant) is not bool:
             raise ValueError("invalid Chroma animation property")
+        if (prop >= len(ANIM_PROPERTIES)) != (track == fog_track):
+            raise ValueError("Chroma fog properties belong to the fog track only")
         low = 0.0 if instant else 1e-9
         duration = _real(e["duration"], low, MAX_TIME, "Chroma animation duration")
         if type(repeat) is not int or not 0 <= repeat <= anim.MAX_REPEAT:
@@ -1135,7 +1193,7 @@ def _animation_block(animation, entries):
             raise ValueError("too many Chroma animation points")
         out += time + struct.pack("<HBB", track, prop, int(instant)) + duration
         out += struct.pack("<IB", repeat, _easing_id(e["easing"])) + struct.pack("<H", len(points))
-        size, last = (4 if prop in anim.ROTATIONS else 3), 0.0
+        size, last = (4 if prop in anim.ROTATIONS else 1 if prop >= len(ANIM_PROPERTIES) else 3), 0.0
         for point in points:
             if not isinstance(point, (list, tuple)) or len(point) != 3:
                 raise ValueError("invalid Chroma animation point")
@@ -1148,6 +1206,8 @@ def _animation_block(animation, entries):
             if size == 4 and abs(math.sqrt(sum(v * v for v in values)) - 1.0) > 1e-3:
                 raise ValueError("Chroma animation rotation is not a unit quaternion")
             out += struct.pack("<B", _easing_id(easing))
+    if version >= 9:
+        out += struct.pack("<H", fog_track) + _real(fog["time"] if fog else 0.0, 0.0, MAX_TIME, "Chroma fog time")
     return bytes(out)
 
 
@@ -1197,7 +1257,9 @@ def encode(level_id, charts):
     level9 = any(n.get("kind") == BOMB_KIND or n.get("flags") for c in charts for n in c.get("notes") or []) or any(
         e.get("prop_ids") or e.get("flags", 0) & FLAG_PROP_ID for c in charts for e in c.get("events") or [])
     animated = any(c.get("animation") for c in charts) or any(e.get("tracks") is not None for e in entries)
-    version = (8 if animated or _bright(charts) else 7 if level9 else 6 if lights else 5 if components else 4 if copies else 3 if any(blocks)
+    level11 = any(c.get("materials") for c in charts) or any("geometry" in e for e in entries) or any(
+        (c.get("animation") or {}).get("fog") is not None for c in charts)
+    version = (9 if level11 else 8 if animated or _bright(charts) else 7 if level9 else 6 if lights else 5 if components else 4 if copies else 3 if any(blocks)
                else 2 if _v2_needed(charts) else 1)
     seen, body = set(), bytearray()
     ident = level_id.encode("ascii")
@@ -1210,7 +1272,7 @@ def encode(level_id, charts):
             raise ValueError("duplicate Chroma chart")
         seen.add((mode, difficulty))
         body += bytes([mode, difficulty]) + _chart(item, version)
-    magic = {1: MAGIC, 2: MAGIC_V2, 3: MAGIC_V3, 4: MAGIC_V4, 5: MAGIC_V5, 6: MAGIC_V6, 7: MAGIC_V7, 8: MAGIC_V8}[version]
+    magic = {1: MAGIC, 2: MAGIC_V2, 3: MAGIC_V3, 4: MAGIC_V4, 5: MAGIC_V5, 6: MAGIC_V6, 7: MAGIC_V7, 8: MAGIC_V8, 9: MAGIC_V9}[version]
     data = magic + struct.pack("<IQ", len(body), checksum(body)) + bytes(body)
     if len(data) > MAX_BYTES:
         raise ValueError("Chroma sidecar exceeds 16 MiB")

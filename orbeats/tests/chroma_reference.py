@@ -361,3 +361,35 @@ def anim_cases() -> bytes:
                 v = tuple(v) + (0.0,) * (4 - len(v))
                 out += _s.pack("<HB4f", track, prop, *v)
     return bytes(out)
+
+
+def reference_sidecar_v9() -> bytes:
+    """Level 11: BTSEnvironment, Standard/ExpertPlus, V2, 120 BPM. Materials: 0 "plain" (Standard, no
+    colour), 1 inline (Standard, colour [1, 0, 0, 1]). Entries:
+      0 Regex "Door$" active false;
+      1 geometry Cube (3), material 0, no collision, position [1, 0, 0] (x 0.6: [0.6, 0, 0]), scale
+        [2, 2, 2], track "box";
+      2 geometry Sphere (0), material 1, collision, rotation [0, 90, 0].
+    Animation (tracks box 0, fog 1), fog = track 1 assigned at 0.5 s (beat 1), in time order:
+      0.0 s box position instant [0, 1, 0] (x 0.6: [0, 0.6, 0]);
+      0.0 s fog attenuation (5) instant 0.0001;
+      1.0 s fog height (8), 2 s, points (0, 0) and (1, 10, easeInQuad)."""
+    chart = {"_version": "2.2.0",
+             "_notes": [{"_time": 1, "_lineIndex": 1, "_lineLayer": 0, "_type": 0, "_cutDirection": 1}],
+             "_customData": {
+                 "_materials": {"plain": {"_shader": "Standard"}},
+                 "_environment": [
+                     {"_id": "Door$", "_lookupMethod": "Regex", "_active": False},
+                     {"_geometry": {"_type": "Cube", "_material": "plain"}, "_position": [1, 0, 0],
+                      "_scale": [2, 2, 2], "_track": "box"},
+                     {"_geometry": {"_type": "Sphere", "_material": {"_shader": "Standard", "_color": [1, 0, 0, 1]},
+                                    "_collision": True}, "_rotation": [0, 90, 0]}],
+                 "_customEvents": [
+                     {"_time": 2, "_type": "AnimateTrack",
+                      "_data": {"_track": "fog", "_duration": 4, "_height": [[0, 0], [10, 1, "easeInQuad"]]}},
+                     {"_time": 1, "_type": "AssignFogTrack", "_data": {"_track": "fog"}},
+                     {"_time": 0, "_type": "AnimateTrack", "_data": {"_track": "box", "_position": [0, 1, 0]}},
+                     {"_time": 0, "_type": "AnimateTrack", "_data": {"_track": "fog", "_attenuation": [0.0001]}}]}}
+    records = additive_chroma.extract(chart, lambda beat: beat * 0.5, 11)
+    records["environment"] = dict(name="BTSEnvironment", entries=records["environment"])
+    return additive_chroma.encode(LEVEL_ID, [dict(mode=0, difficulty=4, **records)])
