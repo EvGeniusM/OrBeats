@@ -160,6 +160,13 @@ V2_LISTS = (("_notes", "note"), ("_obstacles", "wall"), ("_events", "event"))
 # importer drops them unparsed (stage 5d).
 RAW_KEYS = frozenset({"rawEnvironment"})
 _ID = re.compile(r"bsd_additive_[0-9a-f]{24}")
+# Level 10 (group C, C1): `AnimateTrack` on environment tracks. Order of ANIM_PROPERTIES is the
+# sidecar's property number.
+ANIM_PROPERTIES = ("position", "localPosition", "rotation", "localRotation", "scale")
+ANIM_EVENT_KEYS_V3 = frozenset({"track", "duration", "easing", "repeat", *ANIM_PROPERTIES})
+ANIM_EVENT_KEYS_V2 = frozenset({"_track", "_duration", "_easing", *("_" + p for p in ANIM_PROPERTIES)})
+ANIM_EVENT = "AnimateTrack"
+FAKE_LISTS = frozenset({"fakeColorNotes", "fakeBombNotes", "fakeObstacles", "fakeBurstSliders"})
 
 
 def is_v2(chart):
@@ -256,6 +263,13 @@ def unsupported_keys(chart, level=1):
             continue
         if key in ("_requirements", "_suggestions") and value == []:
             continue
+        if level >= 10 and key == ("_customEvents" if legacy else "customEvents"):
+            found.update(_anim_keys(value, legacy))
+            continue
+        if level >= 10 and key == ("_pointDefinitions" if legacy else "pointDefinitions"):
+            continue  # shape is checked by extract
+        if level >= 10 and not legacy and key in FAKE_LISTS and value == []:
+            continue
         found.add("chart." + key)
     if not legacy:
         # Any other object list (event boxes, waypoints...) may not carry customData.
@@ -266,6 +280,22 @@ def unsupported_keys(chart, level=1):
                 if isinstance(entry, dict) and entry.get("customData"):
                     found.update(name + "." + k for k in entry["customData"])
     return sorted(found)
+
+
+def _anim_keys(value, legacy):
+    """Unsupported keys of a level-10 custom events list (shape errors are left to extract)."""
+    kind_key, data_key = ("_type", "_data") if legacy else ("t", "d")
+    allowed = ANIM_EVENT_KEYS_V2 if legacy else ANIM_EVENT_KEYS_V3
+    found = set()
+    for event in value if isinstance(value, list) else []:
+        if not isinstance(event, dict):
+            continue
+        if event.get(kind_key) != ANIM_EVENT:
+            found.add("customEvents." + str(event.get(kind_key)))
+            continue
+        data = event.get(data_key)
+        found.update("customEvents." + k for k in (data if isinstance(data, dict) else ()) if k not in allowed)
+    return found
 
 
 def _environment_keys(value, legacy, level=4):
