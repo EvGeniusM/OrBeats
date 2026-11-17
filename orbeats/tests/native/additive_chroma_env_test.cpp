@@ -8,14 +8,20 @@ static void anim_targets() {
     static ChromaAnimTargets t; memset(&t, 0, sizeof(t));
     const uint16_t a[2] = {3, 1}, b[1] = {7};
     int x = 0, y = 0, ring = 0, box = 0;
-    assert(chroma_anim_bind(t, &x, 0x10, &ring, NULL, a, 2) && t.count == 1);
+    assert(chroma_anim_bind(t, &x, 0x10, &ring, &x, NULL, NULL, a, 2) && t.count == 1);
     assert(t.items[0].transform == &x && t.items[0].native == 0x10 && t.items[0].ring == &ring && !t.items[0].box);
     assert(t.items[0].n == 2 && t.items[0].tracks[0] == 3 && t.items[0].tracks[1] == 1);
-    assert(chroma_anim_bind(t, &y, 0x20, NULL, &box, a, 2) && t.count == 2 && t.items[1].box == &box);
-    assert(chroma_anim_bind(t, &x, 0x10, &ring, NULL, b, 1) && t.count == 2 && t.items[0].n == 1 && t.items[0].tracks[0] == 7);   // replaced
-    assert(!chroma_anim_bind(t, &x, 0x10, NULL, NULL, a, 0) && !chroma_anim_bind(t, &x, 0x10, NULL, NULL, a, 9) && t.count == 2);
+    assert(chroma_anim_bind(t, &y, 0x20, NULL, NULL, &box, &y, a, 2) && t.count == 2 && t.items[1].box == &box);
+    assert(chroma_anim_bind(t, &x, 0x10, &ring, &x, NULL, NULL, b, 1) && t.count == 2 && t.items[0].n == 1 && t.items[0].tracks[0] == 7);   // replaced
+    assert(!chroma_anim_bind(t, &x, 0x10, NULL, NULL, NULL, NULL, a, 0) && !chroma_anim_bind(t, &x, 0x10, NULL, NULL, NULL, NULL, a, 9) && t.count == 2);
+    // A ring/box of a child (the entry animates its parent) is not followed: reading the child's transform back every
+    // frame would add the ring's zoom and spin again on each write (review C1).
+    int parent = 0, child = 0;
+    assert(chroma_anim_bind(t, &parent, 0x30, &ring, &child, &box, &child, a, 2) && t.count == 3);
+    assert(t.items[2].transform == &parent && !t.items[2].ring && !t.items[2].box);
+    assert(chroma_anim_bind(t, &parent, 0x30, &ring, &parent, &box, &parent, a, 2) && t.items[2].ring == &ring && t.items[2].box == &box);
     static int many[kAnimMaxObjects + 5];
-    for (uint32_t i = 2; i < kAnimMaxObjects + 5; ++i) chroma_anim_bind(t, &many[i], 1, NULL, NULL, a, 1);
+    for (uint32_t i = 3; i < kAnimMaxObjects + 5; ++i) chroma_anim_bind(t, &many[i], 1, NULL, NULL, NULL, NULL, a, 1);
     assert(t.count == kAnimMaxObjects && t.over == 5 && t.objects() == kAnimMaxObjects + 5);
     // Which bindings a frame rewrites: any of their tracks changed.
     uint8_t dirty[8] = {0, 0, 0, 0, 0, 0, 0, 1};

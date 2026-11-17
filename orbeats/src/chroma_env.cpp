@@ -486,7 +486,10 @@ static void bind_tracks(Walk& w, const ChromaEnvEntry& e, const ChromaEnvLines::
     void *ring = NULL, *box = NULL;
     find_parts(w, ref.object, ring, box);
     if (w.failed) return;
-    if (chroma_anim_bind(*w.anim, ref.transform, at<uintptr_t>(ref.transform, 0x10), ring, box, e.tracks, e.track_count)) ++s.bound;
+    void* ring_transform = ring ? at<void*>(ring, 0x50) : NULL;   // TrackLaneRing._transform
+    void* box_transform = box ? at<void*>(box, 0x68) : NULL;      // ParametricBoxController._transform
+    if (chroma_anim_bind(*w.anim, ref.transform, at<uintptr_t>(ref.transform, 0x10), ring, ring_transform, box, box_transform,
+                         e.tracks, e.track_count)) ++s.bound;
 }
 static void apply_components(Walk& w, void* object, const ChromaEnvEntry& e, ApplyStats& s);
 // One entry on one object; returns false when a managed call threw.

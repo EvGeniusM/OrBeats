@@ -1,3 +1,8 @@
+## 0.7.40-orb.19 — bundled plugin 0.8100, unreleased
+
+- The in-game toast preview shows the bundled plugin version 0.8100 (Chroma
+  C1: rings and boxes of child objects do not follow environment animations).
+
 ## 0.7.40-orb.18 — bundled plugin 0.8099, unreleased
 
 - The in-game toast preview shows the bundled plugin version 0.8099 (Chroma

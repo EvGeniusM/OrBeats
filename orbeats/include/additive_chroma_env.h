@@ -159,8 +159,13 @@ struct ChromaAnimTargets {
     uint32_t count, over;   // over: objects beyond the limit (the level's animations are then off)
     uint32_t objects() const { return count + over; }
 };
-// Binds `transform` to `tracks` (1..8); a transform bound before gets the new tracks.
-inline bool chroma_anim_bind(ChromaAnimTargets& t, void* transform, uintptr_t native, void* ring, void* box, const uint16_t* tracks, uint8_t n) {
+// Binds `transform` to `tracks` (1..8); a transform bound before gets the new tracks. A ring/box follows only when it
+// sits on the animated object itself (its own transform): the follow reads that transform back every write, so a ring
+// of a child would get its zoom and spin added again on each frame.
+inline bool chroma_anim_bind(ChromaAnimTargets& t, void* transform, uintptr_t native, void* ring, void* ring_transform,
+                             void* box, void* box_transform, const uint16_t* tracks, uint8_t n) {
+    if (ring_transform != transform) ring = NULL;
+    if (box_transform != transform) box = NULL;
     if (!transform || !n || n > 8) return false;
     ChromaAnimBinding* b = NULL;
     for (uint32_t i = 0; i < t.count && !b; ++i) if (t.items[i].transform == transform) b = &t.items[i];

@@ -1,3 +1,14 @@
+## 0.8100 — Chroma C1: rings and boxes of child objects do not follow animations
+
+- Verified on PS4 (0.8099, 2026-11-17): BTS 30097 animations match the PC
+  video; hook 25 µs average. Review fix: an animated entry follows a ring or
+  box only when it sits on the animated object itself (its `_transform` is the
+  object's transform). A ring in a child of an animated object used to have
+  its own local position and rotation read back on every write, which added
+  its zoom and spin again each frame (rings drifting along z / spinning
+  faster). `chroma_anim_bind` takes the parts' transforms; native test
+  `anim_targets`.
+
 ## 0.8099 — Chroma level 10: environment tracks and AnimateTrack (not verified on PS4)
 
 - Declares `ORB_CHROMA_V10` and reads `BSDACHR8` sidecars: environment entries
