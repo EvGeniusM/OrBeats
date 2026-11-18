@@ -376,7 +376,6 @@ def import_song(source, output, ffmpeg='ffmpeg', chroma=False):
         if key in original: info[key] = original[key]
     info.update(_version='2.1.0', _songTimeOffset=prepare.finite(original.get('_songTimeOffset', 0), 'song offset', -10, 10), _songFilename='audio.wav', _difficultyBeatmapSets=[])
     native_audio = None
-    decoded_audio = False
     if original.get('_orbeatsAudioData'):
         native_audio = json.loads(prepare.local_file(source, original['_orbeatsAudioData']).read_bytes())
         from additive_v4_native import audio as validate_audio
@@ -426,6 +425,19 @@ def import_song(source, output, ffmpeg='ffmpeg', chroma=False):
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.additive-v3-', dir=output.parent) as tmp:
         stage = Path(tmp) / 'input'; stage.mkdir()
+        import wave
+        import additive_trim
+        decoded = []  # audio length in seconds once decoded
+
+        def audio_seconds():
+            # The audio length bounds lighting (additive_trim). Decoded once, on the first
+            # chart that needs it, so structural refusals come before ffmpeg runs.
+            if not decoded:
+                subprocess.run([ffmpeg, '-nostdin', '-v', 'error', '-i', str(audio), '-vn', '-ac', '2', '-ar', '44100', '-c:a', 'pcm_s16le', str(stage / 'audio.wav')], check=True, timeout=120)
+                with wave.open(str(stage / 'audio.wav')) as wave_audio:
+                    decoded.append(wave_audio.getnframes() / 44100)
+            return decoded[0]
+        trimmed = {'dropped': 0, 'speed': 0, 'split': 0}
         seen, tempos, default_njs = set(), {}, {}
         skipped = list(original.get('_orbeatsSkipped', []))  # left out by the V4 normalizer
         if len(skipped) > 25 or any(not isinstance(item, str) or len(item) > 120 for item in skipped):
@@ -471,6 +483,12 @@ def import_song(source, output, ffmpeg='ffmpeg', chroma=False):
                     # Top-level keys nothing reads (additive_chroma.RAW_KEYS): dropped unparsed.
                     raw = {k: v for k, v in raw.items() if k not in ('rawEnvironment',)}
                 try:
+                    if isinstance(raw, dict) and (str(raw.get('_version', '')).startswith('2.') or str(raw.get('version', '')).startswith('3.')):
+                        # Before Chroma extraction: data of dropped/split events must match the chart.
+                        clock = Tempo(original['_beatsPerMinute'], raw.get('bpmEvents', []) if 'version' in raw else [])
+                        raw, dropped = additive_trim.trim_chart(raw, additive_trim.end_beat(clock, audio_seconds()))
+                        raw, counts = additive_trim.ring_fixes(raw, clock, audio_seconds())
+                        trimmed['dropped'] += dropped; trimmed['speed'] += counts['speed']; trimmed['split'] += counts['split']
                     if chroma and (str(raw.get('_version', '')).startswith('2.') or str(raw.get('version', '')).startswith('3.')):
                         import additive_chroma
                         # Seconds come from the authored tempo map; the bundle only
@@ -492,10 +510,6 @@ def import_song(source, output, ffmpeg='ffmpeg', chroma=False):
                         advanced = force_native_v3
                         if advanced:
                             from additive_v3_native import audio_from_tempo, convert
-                            if not decoded_audio:
-                                subprocess.run([ffmpeg, '-nostdin', '-v', 'error', '-i', str(audio), '-vn', '-ac', '2', '-ar', '44100', '-c:a', 'pcm_s16le', str(stage / 'audio.wav')], check=True, timeout=120)
-                                decoded_audio = True
-                            import wave
                             with wave.open(str(stage / 'audio.wav')) as wave_audio:
                                 derived_audio = audio_from_tempo(tempo, wave_audio.getnframes())
                             if native_audio is not None and native_audio != derived_audio:
@@ -515,6 +529,9 @@ def import_song(source, output, ffmpeg='ffmpeg', chroma=False):
                             raise ValueError('native V4 requires reviewed AudioData')
                         if not (advanced and preserve_v3): validate_chart(raw, validate_audio(native_audio), prepare.resolve_note_jump_speed(name, d.get('_noteJumpMovementSpeed', 10)))
                         native_light = generated_light if advanced else json.loads(prepare.local_file(source, d['_orbeatsLightshow']).read_bytes())
+                        if not advanced:
+                            native_light, dropped = additive_trim.trim_lightshow(native_light, validate_audio(native_audio))
+                            trimmed['dropped'] += dropped
                         if not (advanced and preserve_v3): validate_lighting(native_light, validate_audio(native_audio))
                         normalized = raw
                     elif str(raw.get('_version', '')).startswith('2.'):
@@ -563,8 +580,13 @@ def import_song(source, output, ffmpeg='ffmpeg', chroma=False):
                              + (' Left out: ' + '; '.join(skipped) if skipped else ''))
         if info.get('_environmentName') and any(v != info['_environmentName'] for v in active_environments.values()):
             raise ValueError('mixed per-difficulty environments need independent routing; not supported yet')
-        if not decoded_audio:
-            subprocess.run([ffmpeg, '-nostdin', '-v', 'error', '-i', str(audio), '-vn', '-ac', '2', '-ar', '44100', '-c:a', 'pcm_s16le', str(stage / 'audio.wav')], check=True, timeout=120)
+        if trimmed['dropped']:
+            _note(notes, additive_trim.DROPPED_NOTE.format(trimmed['dropped']))
+        if trimmed['speed']:
+            _note(notes, additive_trim.SPEED_NOTE)
+        if trimmed['split']:
+            _note(notes, additive_trim.SPLIT_NOTE.format(trimmed['split']))
+        audio_seconds()
         if native_audio is not None:
             (stage / 'native-audio.dat').write_bytes(prepare.canonical(native_audio))
         (stage / 'Info.dat').write_bytes(prepare.canonical(info))

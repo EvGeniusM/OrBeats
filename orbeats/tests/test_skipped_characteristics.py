@@ -70,8 +70,9 @@ def test_pack_with_only_left_out_sets_is_refused_and_names_them(tmp_path):
 
 def test_other_unknown_characteristics_still_refuse(tmp_path):
     folder = v2_pack(tmp_path, [("Rhythm", "Easy", None)])
+    from test_additive_chroma_import import ffmpeg  # the audio length is read before this check
     with pytest.raises(ValueError, match="characteristic"):
-        v3.import_song(folder, tmp_path / "out")
+        v3.import_song(folder, tmp_path / "out", ffmpeg=ffmpeg())
 
 
 @pytest.mark.parametrize("bad", [["x"] * 26, [1], ["x" * 121]])

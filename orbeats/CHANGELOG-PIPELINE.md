@@ -1,3 +1,27 @@
+## 0.5403-orb.21 — lighting after the audio dropped, ring values fixed, unreleased
+
+- Lighting/FX events after the end of the audio are dropped before the checks
+  (on PC the level ends with the audio, so they never fire): V2 light events, V3
+  basic light events, colour boosts, colour/rotation/translation box events (by
+  group beat + event beat) and V3 FX box references, V4 basic/boost/box events.
+  An emptied box or group is removed; an event exactly at the end stays; BPM and
+  rotation events are not touched. Chroma data of a dropped event never reaches
+  the sidecar. Reported once: "Dropped N lighting/FX events after the end of the
+  audio (never shown in game)".
+- Event-box `w` (distribution spread) may reach past the end of the audio
+  (`0..100000`): it only staggers the lights, event beats are still bounded.
+- Chroma rings: `speed`/`_speed`/`_preciseSpeed` beyond ±100000 is clamped (already
+  instant in game, reported); `direction` other than 0/1 becomes 0 (Heck turns right
+  only for 1); `rotation` beyond ±3600 is split into events of 3600° plus the rest,
+  50 ms apart, with the same customData (reported: "Ring rotation above 3600° split
+  into N events 50 ms apart (same final angle)"). With no room before the next ring
+  event or the end of the audio the map is refused with a self-explaining message.
+  A V2 `_reset` drops the large `_rotation` (the angle is unused).
+- Maps without such data import byte for byte as before. Popular-maps survey
+  (665 maps): 16 more install (top-500 357 -> 369, top-300 Chroma 220 -> 231),
+  Calamity pack 11 -> 17 of 22; none that installed before is refused; output of
+  20 sample maps is byte-identical.
+
 ## 0.5403-orb.20 — editor leftovers and V3 preciseSpeed accepted, unreleased
 
 - Editor data that the game, Heck and SongCore never read is dropped after a type

@@ -31,6 +31,9 @@ MAX_LIGHT_BRIGHTNESS = 1000
 # legacy spawn rotations 14/15, unreviewed 20/21, specials 40..43, BPM 100 and
 # NJS 1000. Enum membership alone does not establish lighting support.
 BASIC_LIGHT_EVENT_TYPES = frozenset((*range(14), *range(16, 20)))
+# Box `w` (distribution spread in beats) may reach past the end of the audio: it only
+# staggers when each light fires, event beats are bounded separately.
+MAX_BOX_SPREAD = 100000.0
 
 
 def is_basic_light_event_type(value):
@@ -88,7 +91,7 @@ def validate_boxes(data, maxbeat):
                 total += 1
                 if not isinstance(box, dict):
                     raise ValueError("invalid lighting box object")
-                fields = {"w": (0, maxbeat, False), "d": (0, 2, True), "t": (0, 2, True), "b": (0, 1, True), "i": ease}
+                fields = {"w": (0, MAX_BOX_SPREAD, False), "d": (0, 2, True), "t": (0, 2, True), "b": (0, 1, True), "i": ease}
                 fields.update(
                     {"r": (-10000, 10000, False)}
                     if color

@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 import additive_library as lib
 import additive_lighting as lighting
 from test_additive_companion import decoder, synthetic  # noqa: F401 -- pytest fixture
+from test_additive_chroma_import import ffmpeg  # the importer reads the audio length before lighting checks
 
 spec = importlib.util.spec_from_file_location("lighting_import", ROOT / "development/scripts/import_v3_additive.py")
 imp = importlib.util.module_from_spec(spec)
@@ -256,7 +257,7 @@ def test_environment_routing_is_explicit(source, tmp_path, mode):
         assert imp.prepare.load_song(tmp_path / "normal")["environment"] == lighting.REVIEWED_ENVIRONMENT
     else:
         with pytest.raises(ValueError, match="environment"):
-            imp.import_song(source, tmp_path / "normal")
+            imp.import_song(source, tmp_path / "normal", ffmpeg=ffmpeg())
 
 
 @pytest.mark.parametrize("format2", [False, True])
@@ -318,7 +319,7 @@ def test_conflicting_difficulty_environment_is_not_silently_collapsed(source, tm
     chart_path.write_text(json.dumps(data))
     path.write_text(json.dumps(info))
     with pytest.raises(ValueError, match="mixed per-difficulty environments"):
-        imp.import_song(source, tmp_path / "normal")
+        imp.import_song(source, tmp_path / "normal", ffmpeg=ffmpeg())
 
 
 @pytest.mark.parametrize("field", ["s", "sb"])

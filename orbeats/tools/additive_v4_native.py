@@ -10,7 +10,7 @@ import copy
 import math
 
 from additive_limits import max_audio_seconds
-from additive_lighting import BASIC_LIGHT_EVENT_TYPES, EASE_TYPES, MAX_LIGHT_BRIGHTNESS, is_basic_light_event_type
+from additive_lighting import BASIC_LIGHT_EVENT_TYPES, EASE_TYPES, MAX_BOX_SPREAD, MAX_LIGHT_BRIGHTNESS, is_basic_light_event_type
 
 
 def number(v, name, lo=0, hi=1000000, integer=False):
@@ -235,7 +235,7 @@ def lighting(data, maxbeat):
     for kind in ("Color", "Rotation", "Translation", "Fx"):
         key = "fxEventBoxes" if kind == "Fx" else "light" + kind + "EventBoxes"
         fields[key] = {
-            "w": (0, maxbeat, False),
+            "w": (0, MAX_BOX_SPREAD, False),
             "d": (0, 2, True),
             "s": (-10000, 10000, False),
             "t": (0, 2, True),

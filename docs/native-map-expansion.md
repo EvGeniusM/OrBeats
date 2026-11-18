@@ -103,6 +103,16 @@ rotation events have their own native preservation path.
   V3 event `preciseSpeed` (Chroma reads `_preciseSpeed` only in V2) is dropped and
   reported once: "V3 preciseSpeed ignored (Chroma reads it only in V2 maps)".
   A wrong type or any other unknown key is still refused.
+- Lighting/FX after the end of the audio is dropped and reported (pipeline
+  0.5403-orb.21): V2/V3 light, boost, box and FX-reference events and V4
+  basic/boost/box events whose beat (group + event for boxes) is past the end;
+  emptied boxes/groups go too. Box `w` may reach past the end (`0..100000`).
+  Notes, walls and arcs past the end are still refused.
+- Chroma ring values are brought inside the plugin's limits (pipeline
+  0.5403-orb.21): `speed` beyond ±100000 clamped, `direction` ∉ {0, 1} → 0,
+  `rotation` beyond ±3600 split into 3600° parts 50 ms apart (refused when the
+  next ring event or the end of the audio leaves no room). The PS4 result of the
+  split is not hardware-verified yet.
 - Chroma is supported only at level 1, and only with a plugin that declares
   `ORB_CHROMA_V1` (plugin 0.8083 candidate, pipeline 0.5400-orb.2; colours partly
   verified on PS4). Accepted keys: `color`/`_color` on basic light events, colour notes,

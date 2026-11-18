@@ -4,6 +4,7 @@ Keep beat-domain distributions and sample BPM regions; never retime only a box
 start under changing tempo. No inferred light-group membership or mod support.
 """
 
+from additive_lighting import MAX_BOX_SPREAD
 from additive_v4_native import audio, chart, lighting, obj, rows
 
 
@@ -226,7 +227,7 @@ def validate_preserved(data, audio_data, njs):
             scalar_record(
                 {k: v for k, v in box.items() if k not in ("f", "l")},
                 dict(
-                    w=(0, maxbeat, False),
+                    w=(0, MAX_BOX_SPREAD, False),
                     d=(0, 2, True),
                     s=(-10000, 10000, False),
                     t=(0, 2, True),

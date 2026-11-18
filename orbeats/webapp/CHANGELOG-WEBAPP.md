@@ -1,3 +1,10 @@
+## 0.7.40-orb.25 — bundled pipeline 0.5403-orb.21, unreleased
+
+- Maps with lighting after the end of the song or Chroma ring values beyond the
+  plugin's limits (huge ring speed or rotation, direction other than 0/1) now
+  install instead of being refused after download (pipeline 0.5403-orb.21). The
+  compatibility label is unchanged.
+
 ## 0.7.40-orb.24 — bundled pipeline 0.5403-orb.20, unreleased
 
 - Maps with editor leftovers (ChroMapper `t`, Mapping Assistant scores, V2
