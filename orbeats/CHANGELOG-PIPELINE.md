@@ -1,3 +1,24 @@
+## 0.5403-orb.20 — editor leftovers and V3 preciseSpeed accepted, unreleased
+
+- Editor data that the game, Heck and SongCore never read is dropped after a type
+  check instead of refusing the map: in a V3 chart's `customData` — `t` (ChroMapper
+  cursor, number), `MappingAssistantStore` and `""` (objects); at the V3 chart top
+  level — `_beatmapColorSchemeIdx`/`_environmentNameIdx` (integer >= 0; the game
+  reads them only from Info, now also on the native V3 path); in V3 event
+  `customData` — `""` (number). A wrong type is refused with the key's name.
+- V2 `_time`/`_bookmarks` in a V3 chart are translated before the Chroma check (it
+  used to refuse `chart._time`); next to `time`/`bookmarks` the V2 copy is checked
+  and dropped instead of refused as ambiguous.
+- V3 event `preciseSpeed` is dropped and reported once: "V3 preciseSpeed ignored
+  (Chroma reads it only in V2 maps)" — Heck reads `_preciseSpeed` only in V2, so PC
+  spins the lasers at the event value too. V2 `_preciseSpeed` is unchanged.
+- Info: `suggestions`/`requirements` without `_` equal to the `_` list (or empty),
+  the `_colorRught` typo (checked as a colour; SongCore ignores it) and a top-level
+  `_editorSettings` object are accepted.
+- Popular-maps survey (665 maps): 25 more install (top-500 336 -> 357, top-300
+  Chroma 213 -> 220); none that installed before is refused; output of 20 sample
+  maps is byte-identical.
+
 ## 0.5403-orb.19 — Vivify left out with a note; default per-object NJS, unreleased
 
 - Owner decision: a map that requires or suggests Vivify installs without it.

@@ -243,7 +243,7 @@ def test_info_indices_copied_into_a_chart_are_dropped(tmp_path):
     chart = v3_chart(_beatmapColorSchemeIdx=0, _environmentNameIdx=0)
     report, out = run(tmp_path / "ok", {"Expert": chart}, requirements=["Chroma"])
     assert "_environmentNameIdx" not in json.dumps(imp.prepare.load_song(out)["maps"])
-    with pytest.raises(ValueError, match="presentation index"):
+    with pytest.raises(ValueError, match="_environmentNameIdx"):
         run(tmp_path / "bad", {"Expert": v3_chart(_environmentNameIdx="0")}, requirements=["Chroma"])
 
 

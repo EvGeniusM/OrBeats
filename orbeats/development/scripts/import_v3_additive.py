@@ -184,9 +184,73 @@ VIVIFY_EVENTS = frozenset(('SetMaterialProperty', 'SetGlobalProperty', 'Blit', '
 NJS_KEYS = (('noteJumpMovementSpeed', '_noteJumpMovementSpeed'), ('noteJumpStartBeatOffset', '_noteJumpStartBeatOffset'))
 
 
+PRECISE_SPEED_NOTE = 'V3 preciseSpeed ignored (Chroma reads it only in V2 maps)'
+
+
 def _note(notes, line):
     if notes is not None and line not in notes:
         notes.append(line)
+
+
+def _finite_number(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+# Top-level V3 customData that editors leave behind and nothing reads (ChroMapper `t` cursor,
+# BeatSaber Mapping Assistant scores, an empty-named object): dropped after a type check.
+EDITOR_LEFTOVERS_V3 = (('t', _finite_number), ('MappingAssistantStore', lambda v: isinstance(v, dict)),
+                       ('', lambda v: isinstance(v, dict)))
+
+
+def _editor_leftovers_v3(chart, notes):
+    """V3 only: drops editor data the game, Heck and SongCore never read; a wrong type is refused."""
+    # Info.dat difficulty fields copied into the chart (official editor); the game reads them only from Info.
+    for key in ('_beatmapColorSchemeIdx', '_environmentNameIdx'):
+        if key in chart:
+            if type(chart[key]) is not int or chart[key] < 0:
+                raise ValueError('invalid editor metadata: ' + key)
+            del chart[key]
+    custom = chart.get('customData')
+    if isinstance(custom, dict):
+        for key, valid in EDITOR_LEFTOVERS_V3:
+            if key in custom:
+                if not valid(custom[key]):
+                    raise ValueError('invalid editor metadata: ' + (key or '""'))
+                del custom[key]
+        # V2 spelling of the editor cursor/bookmarks: translated before the Chroma probe reads the keys;
+        # next to the V3 spelling it is checked and dropped.
+        legacy = {k: custom[k] for k in ('_time', '_bookmarks') if k in custom}
+        if legacy:
+            v2.validate_editor_metadata(legacy)
+            for old, new in (('_time', 'time'), ('_bookmarks', 'bookmarks')):
+                if old not in legacy:
+                    continue
+                if new not in custom:
+                    value = legacy[old]
+                    if old == '_bookmarks':
+                        fields = {'_time': 'b', '_name': 'n', '_color': 'c'}
+                        value = [{fields[k]: v for k, v in marker.items()} for marker in value]
+                    custom[new] = value
+                del custom[old]
+    for event in chart.get('basicBeatmapEvents') or ():
+        custom = event.get('customData') if isinstance(event, dict) else None
+        if not isinstance(custom, dict):
+            continue
+        changed = False
+        if 'preciseSpeed' in custom:
+            # Heck reads `_preciseSpeed` only in V2 (Chroma CustomDataTypes.cs); on PC a V3 one does nothing.
+            if not _finite_number(custom['preciseSpeed']):
+                raise ValueError('invalid event custom data: preciseSpeed')
+            del custom['preciseSpeed']
+            _note(notes, PRECISE_SPEED_NOTE)
+            changed = True
+        if '' in custom:
+            if not _finite_number(custom['']):
+                raise ValueError('invalid event custom data: ""')
+            del custom['']
+            changed = True
+        if changed and not custom:
+            del event['customData']
 
 
 def noop_custom(chart, diff, notes=None):
@@ -195,6 +259,8 @@ def noop_custom(chart, diff, notes=None):
     if not isinstance(chart, dict):
         return chart
     legacy = '_version' in chart and 'version' not in chart
+    if str(chart.get('version', '')).startswith('3.'):
+        _editor_leftovers_v3(chart, notes)
     top = chart.get('_customData' if legacy else 'customData')
     events_key, type_key = ('_customEvents', '_type') if legacy else ('customEvents', 't')
     if isinstance(top, dict) and isinstance(top.get(events_key), list):
@@ -234,7 +300,20 @@ def cosmetic_only(custom, allowed, chroma_ok=False, notes=None):
             continue
         if key == 'editors' and key in allowed and not isinstance(value, dict):
             raise ValueError('invalid editor provenance metadata')
+        if key == '_editorSettings' and key in allowed and not isinstance(value, dict):
+            raise ValueError('invalid editor metadata: _editorSettings')  # editor UI state, dropped unparsed
         if key in allowed:
+            continue
+        if (key in ('suggestions', 'requirements') and isinstance(value, list)
+                and all(isinstance(item, str) for item in value) and value in ([], custom.get('_' + key, []))):
+            continue  # ChroMapper copy without `_`; SongCore reads only `_suggestions`/`_requirements`
+        if key == '_colorRught':
+            # Typo of `_colorRight` (BeatSaver 507b7): SongCore ignores it, so the scheme color stays, as on PC.
+            from additive_presentation import color
+            try:
+                color(value)
+            except ValueError as exc:
+                raise ValueError('invalid editor metadata: _colorRught') from exc
             continue
         if key in DESCRIPTIVE_LISTS or key == '_settings':
             line = descriptive(key, value)
@@ -282,7 +361,15 @@ def import_song(source, output, ffmpeg='ffmpeg', chroma=False):
         raise ValueError('InfoV2 required')
     # Descriptive annotations are not playback offsets; retain authored note/audio timing.
     notes = []  # descriptive metadata that is not installed, for the report
-    cosmetic_only(original.get('_customData', {}), {'_editors', 'editors', '_contributors', '_firstNoteBeat', '_introPadSeconds'}, notes=notes)
+    cosmetic_only(original.get('_customData', {}), {'_editors', 'editors', '_contributors', '_firstNoteBeat', '_introPadSeconds', '_editorSettings'}, notes=notes)
+
+    def load_chart(diff):
+        name = diff['_beatmapFilename']
+        chart = json.loads(prepare.local_file(source, name).read_text(encoding='utf-8-sig'))
+        try:
+            return noop_custom(chart, diff, notes)
+        except ValueError as exc:
+            raise ValueError(f'{name}: {exc}') from exc
     audio = prepare.local_file(source, original['_songFilename'])
     info = {k: original[k] for k in ('_songName', '_songSubName', '_songAuthorName', '_levelAuthorName', '_beatsPerMinute') if k in original}
     for key in ('_orbeatsLufs', '_colorSchemes'):
@@ -316,7 +403,7 @@ def import_song(source, output, ffmpeg='ffmpeg', chroma=False):
             if group.get('_beatmapCharacteristicName') in SKIPPED_MODES:
                 continue  # left out below; its data never reaches the console
             for diff in group.get('_difficultyBeatmaps', []):
-                probe = noop_custom(json.loads(prepare.local_file(source, diff['_beatmapFilename']).read_text(encoding='utf-8-sig')), diff, notes)
+                probe = load_chart(diff)
                 if not (str(probe.get('_version', '')).startswith('2.') or str(probe.get('version', '')).startswith('3.')):
                     chroma_ok = False
                     continue
@@ -329,7 +416,7 @@ def import_song(source, output, ffmpeg='ffmpeg', chroma=False):
         if group.get('_beatmapCharacteristicName') in SKIPPED_MODES:
             continue
         for diff in group.get('_difficultyBeatmaps', []):
-            probe = noop_custom(json.loads(prepare.local_file(source, diff['_beatmapFilename']).read_text(encoding='utf-8-sig')), diff, notes)
+            probe = load_chart(diff)
             if str(probe.get('_version', '')).startswith('2.') and group.get('_beatmapCharacteristicName') in ('90Degree','360Degree') and any(e.get('_type') in (14,15) for e in probe.get('_events',[])):
                 force_native_v3 = preserve_v3 = True
             if str(probe.get('version', '')).startswith('3.'):
@@ -359,7 +446,7 @@ def import_song(source, output, ffmpeg='ffmpeg', chroma=False):
                 label = d['_difficulty']; name = map_key(mode, label)
                 if name in seen: raise ValueError('unknown/duplicate difficulty')
                 seen.add(name)
-                raw = noop_custom(json.loads(prepare.local_file(source, d['_beatmapFilename']).read_text(encoding='utf-8-sig')), d, notes)
+                raw = load_chart(d)
                 if isinstance(raw, dict) and not any(raw.get(k) for k in ('colorNotes', 'bombNotes', 'obstacles', 'sliders', 'burstSliders', '_notes', '_obstacles')):
                     # Same outcome as the check after conversion, but before the native path
                     # refuses an empty chart (BeatSaver 34aa3: a lights-only Easy next to chains).
@@ -384,19 +471,6 @@ def import_song(source, output, ffmpeg='ffmpeg', chroma=False):
                     # Top-level keys nothing reads (additive_chroma.RAW_KEYS): dropped unparsed.
                     raw = {k: v for k, v in raw.items() if k not in ('rawEnvironment',)}
                 try:
-                    if str(raw.get('version', '')).startswith('3.') and isinstance(raw.get('customData'), dict):
-                        custom = raw['customData']
-                        legacy = {k: custom[k] for k in ('_time', '_bookmarks') if k in custom}
-                        v2.validate_editor_metadata(legacy)
-                        for old, new in (('_time', 'time'), ('_bookmarks', 'bookmarks')):
-                            if old not in legacy: continue
-                            if new in custom: raise ValueError('ambiguous editor metadata: ' + old + '/' + new)
-                            value = legacy[old]
-                            if old == '_bookmarks':
-                                fields = {'_time': 'b', '_name': 'n', '_color': 'c'}
-                                value = [{fields[k]: v for k, v in marker.items()} for marker in value]
-                            custom[new] = value
-                            del custom[old]
                     if chroma and (str(raw.get('_version', '')).startswith('2.') or str(raw.get('version', '')).startswith('3.')):
                         import additive_chroma
                         # Seconds come from the authored tempo map; the bundle only

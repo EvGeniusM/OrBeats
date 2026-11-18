@@ -1,3 +1,10 @@
+## 0.7.40-orb.24 — bundled pipeline 0.5403-orb.20, unreleased
+
+- Maps with editor leftovers (ChroMapper `t`, Mapping Assistant scores, V2
+  `_time`/`_bookmarks` in V3 charts, Info indices copied into charts) and V3
+  `preciseSpeed` now install instead of being refused after download
+  (pipeline 0.5403-orb.20). The compatibility label is unchanged.
+
 ## 0.7.40-orb.23 — Vivify maps are checked, not refused, unreleased
 
 - BeatSaver's `vivify` flag no longer marks a map "Not compatible": it shows

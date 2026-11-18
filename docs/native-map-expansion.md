@@ -92,6 +92,17 @@ rotation events have their own native preservation path.
 - A per-object `noteJumpMovementSpeed` / `noteJumpStartBeatOffset` equal to the
   difficulty's own NJS / offset changes nothing and is dropped (ReMapper writes it
   on every object); a different value is still refused.
+- Editor leftovers nothing reads are dropped after a type check (pipeline
+  0.5403-orb.20): in a V3 chart's `customData` — `t` (number), `MappingAssistantStore`
+  and `""` (objects), and the V2 spellings `_time`/`_bookmarks` (translated, or dropped
+  next to `time`/`bookmarks`); at the V3 chart top level — `_beatmapColorSchemeIdx` /
+  `_environmentNameIdx` (integer ≥ 0; the game reads them only from Info); in V3
+  event `customData` — `""` (number). In Info — `suggestions`/`requirements` without
+  `_` when equal to the `_` list or empty, `_colorRught` (a colour; SongCore ignores
+  the typo, so the scheme colour stays), and a top-level `_editorSettings` object.
+  V3 event `preciseSpeed` (Chroma reads `_preciseSpeed` only in V2) is dropped and
+  reported once: "V3 preciseSpeed ignored (Chroma reads it only in V2 maps)".
+  A wrong type or any other unknown key is still refused.
 - Chroma is supported only at level 1, and only with a plugin that declares
   `ORB_CHROMA_V1` (plugin 0.8083 candidate, pipeline 0.5400-orb.2; colours partly
   verified on PS4). Accepted keys: `color`/`_color` on basic light events, colour notes,
