@@ -344,3 +344,39 @@ def test_v3_fx_box_spread(w, ok):
     else:
         with pytest.raises(ValueError):
             additive_v3_native.validate_preserved(data, audio, 12)
+
+
+# --- Review fixes -------------------------------------------------------------------
+
+def test_v4_source_light_after_end_installs(tmp_path):
+    import test_additive_v4_import as v4t
+    root, info = v4t.source(tmp_path)
+    light = {"version": "4.0.0", "basicEvents": [{"b": 1, "i": 0}, {"b": 5, "i": 0}],
+             "basicEventsData": [{"t": 1, "i": 1, "f": 1}]}
+    (root / "Lightshow.dat").write_text(json.dumps(light))
+    norm = tmp_path / "norm"
+    v4t.v4.normalize(root, norm, v4t.prepare.local_file)
+    report = imp.import_song(norm, tmp_path / "out", ffmpeg=ffmpeg())
+    assert DROP_LINE in report["ignored_metadata"]
+    shows = list((tmp_path / "out").glob("*.lightshow.dat"))
+    assert shows and all(e["b"] <= 2 for p in shows for e in json.loads(p.read_text())["basicEvents"])
+
+
+def test_split_spacing_follows_bpm_change():
+    # 60 BPM, then 600 BPM from beat 1: the parts stay 50 ms apart in seconds.
+    tempo = Tempo(60, [{"b": 1, "m": 600}])
+    out, _ = trim.ring_fixes(v3_rings(ring(0.98, rotation=36000)), tempo, 30.0)
+    times = [tempo.time(e["b"]) for e in out["basicBeatmapEvents"]]
+    assert [round(b - a, 6) for a, b in zip(times, times[1:])] == [0.05] * 9
+
+
+def test_split_refused_when_bpm_drop_reaches_next_event():
+    # 120 BPM, 30 BPM from beat 10: 36000 at 9.9 needs until 4.95 + 0.45 s; next ring at 10.3 is at 5.6 s -> fits.
+    # Next ring at 10.1 (5.2 s) is inside the window -> refused.
+    tempo = Tempo(120, [{"b": 10, "m": 30}])
+    with pytest.raises(ValueError, match="next ring event is at 5.20 s"):
+        trim.ring_fixes(v3_rings(ring(9.9, rotation=36000), ring(10.1)), tempo, 30.0)
+    out, _ = trim.ring_fixes(v3_rings(ring(9.9, rotation=36000), ring(10.3)), tempo, 30.0)
+    events = out["basicBeatmapEvents"]
+    assert events[-1]["b"] == 10.3 and "customData" not in events[-1]
+    assert all(tempo.time(e["b"]) < tempo.time(10.3) for e in events[:-1])

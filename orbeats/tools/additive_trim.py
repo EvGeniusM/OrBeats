@@ -133,10 +133,6 @@ def trim_lightshow(light, maxbeat):
     return copy.deepcopy({**light, **{key: value for key, (value, n) in changes.items() if n}}), dropped
 
 
-def _bpm_at(tempo, beat):
-    return tempo.bpms[bisect.bisect_right(tempo.beats, beat) - 1]
-
-
 def ring_fixes(chart, tempo, audio_seconds):
     """Chroma ring values brought into the plugin's bounds -> (chart, {"speed": n, "split": n}).
 
@@ -226,11 +222,10 @@ def ring_fixes(chart, tempo, audio_seconds):
             raise ValueError(f"Chroma ring rotation {r:g}° at {start:.2f} s needs {n} steps 50 ms apart, but {reason} "
                              "(OrBeats supports up to 3600° per ring event and splits larger turns)")
         step = math.copysign(MAX_RING_ROTATION, r)
-        bpm = _bpm_at(tempo, beat)
         for k in range(n):
             part = copy.deepcopy(e)
-            if k:
-                part[beat_key] = beat + k * SPLIT_STEP_SECONDS * bpm / 60
+            if k:  # 50 ms apart in seconds, also across a BPM change inside the window
+                part[beat_key] = end_beat(tempo, start + k * SPLIT_STEP_SECONDS)
             value = step if k < n - 1 else r - step * (n - 1)
             part[custom_key][rot_key] = int(value) if type(r) is int else value
             out_events.append(part)

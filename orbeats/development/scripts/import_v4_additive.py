@@ -283,7 +283,10 @@ def normalize(source, output, local_file):
 
                 maxbeat = validate_audio(audio_data)
                 validate_chart(chart, maxbeat, d["noteJumpMovementSpeed"])
-                validate_lighting(light, maxbeat)
+                # Events after the end of the audio are dropped (and reported) by the V3
+                # importer's additive_trim; the lightshow is written unchanged.
+                from additive_trim import trim_lightshow
+                validate_lighting(trim_lightshow(light, maxbeat)[0], maxbeat)
                 converted = chart
             else:
                 converted = chart_to_v3(chart, light, events)
