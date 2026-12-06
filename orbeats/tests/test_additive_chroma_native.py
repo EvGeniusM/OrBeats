@@ -23,7 +23,7 @@ def build(tmp_path, name):
     cxx = shutil.which("clang++")
     if not cxx:
         pytest.skip("Native sanitizers need clang++")
-    out = tmp_path / name
+    out = tmp_path / (name or "chroma")
     subprocess.run([cxx, *FLAGS, str(NATIVE / f"additive_chroma{name}_test.cpp"), "-o", str(out)], check=True)
     return out
 

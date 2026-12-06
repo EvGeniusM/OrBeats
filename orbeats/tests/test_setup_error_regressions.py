@@ -33,9 +33,10 @@ for(const hash of ['', 'setup', 'discover', 'library', 'settings']) {
 """], check=True)
 
 
-@pytest.mark.parametrize("extra,valid", [({}, True), ({"time": 1}, False),
-    ({"bookmarks": []}, False), ({"_time": True}, False),
+@pytest.mark.parametrize("extra,valid", [({}, True), ({"time": 1}, True),
+    ({"bookmarks": []}, True), ({"_time": True}, False),
     ({"_bookmarks": [{"_time": 1, "_name": "x", "track": "mod"}]}, False),
+    ({"time": 1, "_time": "bad"}, False),
     ({"requirements": ["Noodle Extensions"]}, False)])
 def test_v3_legacy_editor_aliases_are_validated_not_gameplay(tmp_path, extra, valid):
     if not shutil.which("ffmpeg"):
@@ -52,7 +53,10 @@ def test_v3_legacy_editor_aliases_are_validated_not_gameplay(tmp_path, extra, va
             imp.import_song(source, tmp_path / "out")
     else:
         modern = copy.deepcopy(data)
-        modern["customData"] = {"time": 23.211, "bookmarks": [{"b": 1, "n": "Intro", "c": [1, 0, 0, 1]}]}
+        modern["customData"] = {
+            "time": extra.get("time", 23.211),
+            "bookmarks": extra.get("bookmarks", [{"b": 1, "n": "Intro", "c": [1, 0, 0, 1]}]),
+        }
         expected = imp.convert_map(modern, 120)
         imp.import_song(source, tmp_path / "out")
         assert json.loads((tmp_path / "out/Easy.dat").read_text()) == expected
