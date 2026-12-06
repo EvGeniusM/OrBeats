@@ -113,12 +113,15 @@ rotation events have their own native preservation path.
   `rotation` beyond ±3600 split into 3600° parts 50 ms apart (refused when the
   next ring event or the end of the audio leaves no room). The PS4 result of the
   split is not hardware-verified yet.
-- Chroma is supported only at level 1, and only with a plugin that declares
-  `ORB_CHROMA_V1` (plugin 0.8083 candidate, pipeline 0.5400-orb.2; colours partly
-  verified on PS4). Accepted keys: `color`/`_color` on basic light events, colour notes,
+- Chroma is supported up to level 11 with a plugin that declares the matching
+  capability (`ORB_CHROMA_V11` in the bundled plugin 0.8102, pipeline
+  0.5403-orb.21); each level includes the previous ones. A map is accepted only
+  when the deployed plugin declares at least the level it needs. Level 1 (plugin
+  0.8083 candidate, pipeline 0.5400-orb.2; colours partly verified on PS4):
+  accepted keys: `color`/`_color` on basic light events, colour notes,
   arcs (head), chains and walls; `lightID`/`_lightID` are validated and accepted
-  but the colour is applied to the whole light group until stage 3b. Every other
-  Chroma or custom key (`_lightGradient`, `_propID`, `environment`,
+  but the colour is applied to the whole light group until stage 3b. At level 1,
+  every other Chroma or custom key (`_lightGradient`, `_propID`, `environment`,
   `customEvents`, colours on bombs, …) still refuses the whole map. A Chroma
   requirement is honoured only when every installed chart passes that list; the
   plugin alone never lifts it. Colours travel in a separate bounded sidecar
@@ -138,15 +141,15 @@ rotation events have their own native preservation path.
   matrix); ring zoom and `nameFilter` are not verified yet.
   Differences from PC: ring propagation is an integer in the game; a single
   (non-paired) laser locked while switched off resets its position.
-- Chroma level 3 (plugin 0.8086 / pipeline 0.5400-orb.4 candidate, `ORB_CHROMA_V3`,
-  not verified on PS4): V2 `_lightGradient` with Chroma's easings except
+- Chroma level 3 (plugin 0.8086 / pipeline 0.5400-orb.4 candidate, `ORB_CHROMA_V3`;
+  the gradient path ran on PS4, a visible colour-to-colour transition is not
+  confirmed): V2 `_lightGradient` with Chroma's easings except
   `easeStep`, played by the game's own light `ColorTween`. Difference from PC:
-  on flash/fade events the gradient replaces the fade. Easing/lerpType outside a
-  gradient (V3 transitions), HSV and `_propID` remain refused. Gradients ran on
-  PS4 with 0.8086 (279 on ed9d, no fallback).
+  on flash/fade events the gradient replaces the fade. At level 3, easing/lerpType
+  outside a gradient (V3 transitions), HSV and `_propID` are still refused.
 - Chroma level 4 (plugin 0.8088 / pipeline 0.5400-orb.5, `ORB_CHROMA_V4`,
-  `BSDACHR3`; switching objects off ran on PS4 with 0.8088 on Monstercat and
-  Dragons, regex and transform entries not yet seen on hardware): static environment — `environment` /
+  `BSDACHR3`; switching objects off and regex entries ran on PS4, transform
+  entries are not yet seen on hardware): static environment — `environment` /
   `_environment` entries with `active`, `scale`, `position`/`localPosition`,
   `rotation`/`localRotation`, found by Chroma's lookup methods (Regex inside a
   checked ECMAScript subset). Applied once per level, two frames after the
@@ -155,18 +158,18 @@ rotation events have their own native preservation path.
   the local maps on FitBeat, KDA and Monstercat (0.8087 dump). Differences from
   PC: ring position/rotation and parametric-box scale/position are not moved
   (the game rewrites them each frame; Chroma patches that), and a scene root's
-  index is its sibling index (0). `lightID`, `geometry`, `track`,
-  materials, other components and custom events remain refused.
+  index is its sibling index (0). At level 4, `lightID`, `geometry`, `track`,
+  materials, other components and custom events are still refused.
 - Chroma level 5 (plugin 0.8089 / pipeline 0.5400-orb.6 candidate, `ORB_CHROMA_V5`,
-  `BSDACHR4`, not verified on PS4): `duplicate` (1-100 copies) for objects made
+  `BSDACHR4`; copies were seen on PS4 with 0.8091/0.8092): `duplicate`
+  (1-100 copies) for objects made
   only of light components; copies get the original's light manager and are
   registered, later entries find them as `<name>(Clone)`. Other components
   (spectrograms, rotating lasers, rings) are not copied: on PS4 the plugin has
   no Zenject container to fill their injected fields. Unlocks FitBeat
   (1dcf4/1dcf5/1dcf9) and BigMirror (2c327). The Chroma sidecar cap is 16 MiB.
-  Copies were seen on PS4 with 0.8091/0.8092 (see the hardware matrix).
-- Chroma level 6 (plugin 0.8093 / pipeline 0.5400-orb.7 candidate, `ORB_CHROMA_V6`,
-  not verified on PS4): `lightID`/`_lightID` of light events of types 0-4
+- Chroma level 6 (plugin 0.8093 / pipeline 0.5400-orb.7 candidate, `ORB_CHROMA_V6`;
+  per-light colours were confirmed on PS4): `lightID`/`_lightID` of light events of types 0-4
   changes single lights. Ids go through Chroma's light-ID table of the chart's
   stock environment (from Aeroluna/Heck, MIT); the plugin keeps Chroma's light
   order (first registration, never removed). Lights an event does not select
@@ -176,7 +179,49 @@ rotation events have their own native preservation path.
   per-light fade into a transition (4, 8, 12) would differ from the game's group
   fade colours whole groups. The game's strobe filter merges equal-time events,
   so lightID shows need the “All effects” setting (on PC as well). `_propID`
-  remains refused.
+  remains refused at this level.
+- Chroma level 7 (plugin 0.8094 / pipeline 0.5403-orb.12, `ORB_CHROMA_V7`,
+  `BSDACHR5`): environment components `TubeBloomPrePassLight`
+  (`colorAlphaMultiplier`, `bloomFogIntensityMultiplier`) and
+  `BloomFogEnvironment` (`attenuation`, `offset`, `startY`, `height`). The fog
+  parameters are copied before they are changed; the game's shared asset is
+  never written. `track` on an entry is accepted as a no-op; custom events are
+  still refused at this level. TubeBloom and BloomFog changes were seen on PS4
+  with 0.8095.
+- Chroma level 8 (plugin 0.8094 / pipeline 0.5403-orb.13, `ORB_CHROMA_V8`,
+  `BSDACHR6`): `components.ILightWithId` with `lightID` and `type` on
+  environment entries, and V2 `_lightID` on environment objects. The chart
+  carries the scene's stock light table; the plugin keeps Chroma's live table
+  and resolves keys at event time. Lights of copies register after the last
+  entry. Live keys resolved on PS4; a visual `ILightWithId` map is still
+  unconfirmed.
+- Chroma level 9 (plugin 0.8096-0.8098 / pipeline 0.5403-orb.15,
+  `ORB_CHROMA_V9`, `BSDACHR7`): bomb colours, the spawn-effect override and V2
+  `_propID` light groups. `_propID` selects the union of its groups through the
+  light-ID path and wins over `_lightID`; unknown group numbers are skipped.
+  Painted bombs are returned to the game's colour when the pool reuses them.
+  Bombs, the spawn effect and `_propID` were seen on PS4 with 0.8097/0.8098.
+- Chroma level 10 (plugin 0.8099-0.8100 / pipeline 0.5403-orb.16,
+  `ORB_CHROMA_V10`, `BSDACHR8`): environment `track` and `AnimateTrack` for
+  `position`, `localPosition`, `rotation`, `localRotation` and `scale`
+  (duration, easing, V3 `repeat`, named `pointDefinitions`). Colours may reach
+  100. More than 512 simultaneous (track, property) × entry animations are
+  refused; more than 1024 animated objects switch the level's animations off.
+  30097 matched the PC video on PS4 with 0.8099.
+- Chroma level 11 (plugin 0.8101-0.8102 / pipeline 0.5403-orb.17,
+  `ORB_CHROMA_V11`, `BSDACHR9`): `Standard` materials and primitive geometry
+  (`Sphere`, `Capsule`, `Cylinder`, `Cube`, `Plane`, `Quad`) with transform,
+  `active`, `collision` and `track`; V2 `AssignFogTrack` with the fog
+  properties. At most 2000 geometry objects and 64 materials per chart. Other
+  shaders (`OpaqueLight`, `TransparentLight`, …), material keywords, `Triangle`
+  and V3 fog remain refused. Geometry uses the map's own stock environment;
+  GradientBackground is switched off for every Chroma map. C2 is partial: near
+  geometry is confirmed on PS4, far geometry and the visible fog changes are
+  not.
+- Known Chroma limits: glowing geometry beyond `Standard`, group C custom
+  events and V3 fog are not implemented; the clamp ring-split is not visually
+  verified; left-handed object colours (0.8098+) are not rechecked; hundreds of
+  lit `duplicate` copies can drop frames.
 - Left-out characteristics (pipeline 0.5400-orb.8): `Lightshow` (no notes),
   `Legacy` (older version of the map) and, for now, `Lawless` charts are left
   out of an otherwise installable pack and named in the install report and in

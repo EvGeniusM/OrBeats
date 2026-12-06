@@ -12,7 +12,7 @@ Browse BeatSaver, build your library, and play without replacing the original so
 [![Builds](https://img.shields.io/badge/Windows_%26_Linux-Builds-26382C?style=for-the-badge)](https://github.com/Wkrotik/OrBeats/actions/workflows/private-build.yml)
 [![License](https://img.shields.io/badge/License-GPL--3.0-26382C?style=for-the-badge)](LICENSE)
 
-[Downloads](https://github.com/Wkrotik/OrBeats/releases/latest) · [Installation](docs/installation.md) · [Map support](docs/native-map-expansion.md) · [Development](docs/development.md)
+[Downloads](https://github.com/EvGeniusM/OrBeats/releases/latest) · [Installation](docs/installation.md) · [Map support](docs/native-map-expansion.md) · [Development](docs/development.md)
 
 </div>
 
@@ -51,7 +51,7 @@ You need **Beat Saber CUSA12878, patch 2.04**, on a PS4 with **GoldHEN plugin su
 
 OrBeats imports supported vanilla **V2, V3 and V4** maps, including supported arcs, chains and lighting. It preserves authored gameplay rather than silently dropping unsupported features.
 
-The library supports **up to 64 custom songs**. Chroma, Noodle Extensions and custom environments are not supported (an unreleased candidate adds basic Chroma colours for lights, notes and walls; it is not yet verified on PS4). See the [compatibility guide](docs/native-map-expansion.md) for precise requirements and limits.
+The library supports **up to 64 custom songs**. The bundled plugin implements **Chroma levels 1–11**: colours, rings/lasers, environments and copies, light IDs, components, `AnimateTrack`, `Standard` geometry/materials and V2 fog. Noodle Extensions and custom Unity environments are not supported; Vivify and Cinema visuals are reported but not shown. See the [compatibility guide](docs/native-map-expansion.md) for precise requirements and limits.
 
 ## Documentation
 

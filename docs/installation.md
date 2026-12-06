@@ -7,4 +7,4 @@ It covers Windows/Linux installation, Bottles startup, connection and plugins,
 existing-template reuse, one-time extraction and restoration, the setup activity
 panel, song installation, updates, explicit lock recovery and private logs.
 
-Download the app from the official [latest release](https://github.com/Wkrotik/OrBeats/releases/latest).
+Download the app from the fork's [latest release](https://github.com/EvGeniusM/OrBeats/releases/latest).

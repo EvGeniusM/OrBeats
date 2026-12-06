@@ -1,3 +1,19 @@
+## 0.1.24 — Chroma levels 1–11 and safer imports
+
+- Bundle plugin0.8102, pipeline0.5403-orb.21 and web0.7.40-orb.25: Chroma
+  colours, rings/lasers, environments and copies, light IDs and light keys,
+  components, bombs/spawn/`_propID`, environment tracks and `AnimateTrack`,
+  `Standard` geometry/materials and V2 fog (levels 1–11).
+- Accept Cinema suggestions and descriptive difficulty metadata; leave Vivify
+  visuals out with a note; drop default per-object NJS, editor leftovers and
+  lighting after the audio; clamp/split Chroma ring values.
+- Add the opt-in vanilla subset, overbright lights up to 1000, one-link chains
+  and the 780 s audio default. Fork builds never offer or install upstream
+  releases over the Chroma plugin.
+- Local release candidate only: unsigned Windows build pending CI; Linux
+  AppImage and publication pending. See
+  [release notes](../docs/releases/0.1.24.md) for validation and limits.
+
 ## 0.1.23 — import fidelity, library management and clearer setup
 
 - Align the incompatibility checkbox with its label and keep a 44px click target.

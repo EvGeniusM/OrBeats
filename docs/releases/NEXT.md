@@ -1,8 +1,12 @@
-# Next release — unreleased changes
+# Next release — 0.1.24 release candidate
 
-The 0.1.21–0.1.23 development candidates are consolidated in
-[OrBeats 0.1.23](0.1.23.md): desktop 0.1.23, pipeline 0.5403, web interface 0.7.40,
-Main 0.8079 and Extras 0.0015. See its release notes for downloads, validation
-and known limits.
+[OrBeats 0.1.24](0.1.24.md) is prepared locally as a release candidate:
+desktop 0.1.24, main plugin 0.8102, pipeline 0.5403-orb.21, web interface
+0.7.40-orb.25 and Extras 0.0015.
 
-No additional unreleased changes are recorded here.
+It is **not published**. Pending: CI on the current head, the unsigned Windows
+NSIS candidate, a separate Linux AppImage build, and final asset hashes.
+
+Open decision: the in-app update check still reads upstream `Wkrotik/OrBeats`
+(`release_updates.REPO`); fork releases are manual downloads until that feed
+strategy changes.
